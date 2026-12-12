@@ -1,0 +1,1977 @@
+local env = type(getgenv) == "function" and getgenv() or _G
+if env.PEGASUS_UNLOAD then pcall(env.PEGASUS_UNLOAD) end
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players                = game:GetService("Players")
+local UserInputService       = game:GetService("UserInputService")
+local TweenService           = game:GetService("TweenService")
+local RunService             = game:GetService("RunService")
+local TextChatService        = game:GetService("TextChatService")
+local TeleportService        = game:GetService("TeleportService")
+local HttpService            = game:GetService("HttpService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+local StarterPlayer          = game:GetService("StarterPlayer")
+local GuiService             = game:GetService("GuiService")
+local Lighting               = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local cloneRef = type(cloneref) == "function" and cloneref or function(...) return ... end
+local getHui   = type(gethui) == "function" and gethui or (type(get_hidden_gui) == "function" and get_hidden_gui or nil)
+
+local function guiRoot()
+	return getHui and getHui() or cloneRef(game:GetService("CoreGui"))
+end
+
+local function randomString()
+	local t = {}
+	for i = 1, math.random(10, 20) do t[i] = string.char(math.random(32, 126)) end
+	return table.concat(t)
+end
+
+local MONO     = Font.fromEnum(Enum.Font.Code)
+local MONOBold = Font.new(MONO.Family, Enum.FontWeight.Bold)
+
+local CONFIG = {
+	Title             = "Pegasus",
+	Prefix            = ";",
+	LogoDecal         = "rbxassetid://125505316448315",
+	Width             = 260,
+	Height            = 220,
+	TitleHeight       = 20,
+	CmdbarHeight      = 28,
+	Shade1            = Color3.fromRGB(10, 11, 14),
+	Shade2            = Color3.fromRGB(10, 11, 14),
+	Shade3            = Color3.fromRGB(42, 42, 46),
+	TextColor         = Color3.fromRGB(226, 232, 240),
+	MutedColor        = Color3.fromRGB(115, 115, 122),
+	Accent            = Color3.fromRGB(220, 38, 50),
+	TapSlopPixels     = 10,
+	FlyStudsPerSecond = 50,
+	ClingBackOffset   = 1.5,
+	XrayTransparency  = 0.5,
+	NightVision = {
+		Tint       = Color3.fromRGB(110, 255, 110),
+		Brightness = 0.3,
+		Contrast   = 0.2,
+		Saturation = -0.4,
+	},
+}
+
+local W, H   = CONFIG.Width, CONFIG.Height
+local TH, CH = CONFIG.TitleHeight, CONFIG.CmdbarHeight
+local listH  = H - TH - CH
+local ROW, GAP = 20, 6
+
+local prefix       = CONFIG.Prefix
+local stayOpen     = false
+local settingsOpen = false
+local dragging     = false
+local hovering     = false
+local touchFocused = false
+local windowState  = "collapsed"
+
+local connections = {}
+local function track(signal, fn)
+	local c = signal:Connect(fn)
+	table.insert(connections, c)
+	return c
+end
+
+local function touchOnly()
+	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+end
+
+local function make(class, props)
+	local obj    = Instance.new(class)
+	local parent = props.Parent
+	props.Parent = nil
+	if obj:IsA("GuiObject") then
+		obj.BorderSizePixel = 0
+		obj.ZIndex = 10
+	end
+	for k, v in props do obj[k] = v end
+	obj.Parent = parent
+	return obj
+end
+
+local function textProps(props)
+	props.FontFace   = props.FontFace   or MONO
+	props.TextColor3 = props.TextColor3 or CONFIG.TextColor
+	return props
+end
+
+local PARENT = make("ScreenGui", {
+	Name = randomString(), ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	DisplayOrder = 2147483647,
+	Parent = guiRoot(),
+})
+
+local ScaledHolder = make("Frame", {
+	Name = randomString(), Parent = PARENT,
+	Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+})
+
+local Holder = make("Frame", {
+	Name = randomString(), Parent = ScaledHolder, Active = true, ClipsDescendants = true,
+	BackgroundColor3 = CONFIG.Shade2,
+	Position = UDim2.new(1, -W - GAP, 1, -H), Size = UDim2.fromOffset(W, H),
+})
+
+local Title = make("TextLabel", textProps({
+	Name = "Title", Parent = Holder, Active = true,
+	BackgroundColor3 = CONFIG.Shade1, Size = UDim2.fromOffset(W, TH),
+	FontFace = MONOBold, TextSize = 14, Text = CONFIG.Title,
+	TextTruncate = Enum.TextTruncate.AtEnd,
+}))
+make("UIPadding", { Parent = Title, PaddingLeft = UDim.new(0, 20), PaddingRight = UDim.new(0, 20) })
+
+make("Frame", {
+	Parent = Holder, BackgroundColor3 = CONFIG.Shade1, ZIndex = 9,
+	Position = UDim2.fromOffset(0, TH + CH), Size = UDim2.fromOffset(W, listH),
+})
+
+make("TextLabel", textProps({
+	Parent = Holder, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(8, TH), Size = UDim2.fromOffset(12, CH),
+	FontFace = MONOBold, TextSize = 15, Text = ">", TextColor3 = CONFIG.Accent,
+}))
+
+local Cmdbar = make("TextBox", textProps({
+	Name = "Cmdbar", Parent = Holder, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(24, TH), Size = UDim2.fromOffset(W - 30, CH),
+	TextSize = 15, PlaceholderColor3 = CONFIG.MutedColor, ClipsDescendants = true,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Text = "", PlaceholderText = "Command Bar (" .. prefix .. ")",
+	ClearTextOnFocus = false,
+}))
+
+local Ghost = make("TextLabel", textProps({
+	Parent = Holder, BackgroundTransparency = 1, ZIndex = 9,
+	Position = Cmdbar.Position, Size = Cmdbar.Size,
+	TextSize = Cmdbar.TextSize, TextColor3 = CONFIG.MutedColor,
+	TextXAlignment = Enum.TextXAlignment.Left, RichText = true, Text = "",
+}))
+
+local SettingsButton = make("ImageButton", {
+	Name = "SettingsButton", Parent = Holder, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(W - 20, 0), Size = UDim2.fromOffset(20, TH),
+	Image = "rbxassetid://1204397029", ImageColor3 = CONFIG.MutedColor, ZIndex = 11,
+})
+
+local CMDsF = make("ScrollingFrame", {
+	Name = "CMDs", Parent = Holder, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(5, TH + CH), Size = UDim2.fromOffset(W - 5, listH),
+	CanvasSize = UDim2.new(), ScrollBarThickness = 3,
+	ScrollBarImageColor3 = CONFIG.Accent,
+	TopImage    = "rbxasset://textures/ui/Scroll/scroll-middle.png",
+	MidImage    = "rbxasset://textures/ui/Scroll/scroll-middle.png",
+	BottomImage = "rbxasset://textures/ui/Scroll/scroll-middle.png",
+	VerticalScrollBarInset = Enum.ScrollBarInset.Always,
+})
+
+local listLayout = make("UIListLayout", { Parent = CMDsF, SortOrder = Enum.SortOrder.LayoutOrder })
+track(listLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
+	CMDsF.CanvasSize = UDim2.fromOffset(0, listLayout.AbsoluteContentSize.Y)
+end)
+
+local Settings = make("Frame", {
+	Name = "Settings", Parent = Holder, BackgroundColor3 = CONFIG.Shade1,
+	Position = UDim2.fromOffset(0, H), Size = UDim2.fromOffset(W, listH), ZIndex = 12,
+})
+
+local function settingsRow(text, y)
+	return make("TextLabel", textProps({
+		Parent = Settings, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(5, y), Size = UDim2.new(1, -10, 0, 20),
+		TextSize = 13, Text = text, TextXAlignment = Enum.TextXAlignment.Left,
+	}))
+end
+
+local PrefixBox = make("TextBox", textProps({
+	Parent = settingsRow("Prefix", 5), BackgroundColor3 = CONFIG.Shade3,
+	Position = UDim2.new(1, -20, 0, 0), Size = UDim2.fromOffset(20, 20),
+	FontFace = MONOBold, TextSize = 14, Text = prefix,
+}))
+
+local StayOpenBox = make("Frame", {
+	Parent = settingsRow("Keep Menu Open", 30), BackgroundColor3 = CONFIG.Shade3,
+	Position = UDim2.new(1, -20, 0, 0), Size = UDim2.fromOffset(20, 20),
+})
+
+local StayOpenToggle = make("TextButton", {
+	Parent = StayOpenBox, BackgroundColor3 = CONFIG.Accent,
+	BackgroundTransparency = 1, Position = UDim2.fromOffset(2, 2),
+	Size = UDim2.fromOffset(16, 16), Text = "",
+})
+
+local Notification = make("Frame", {
+	Name = randomString(), Parent = ScaledHolder, BackgroundColor3 = CONFIG.Shade1,
+	Position = UDim2.new(1, -W * 2 - GAP * 2, 1, 20), Size = UDim2.fromOffset(W, 100),
+})
+
+local NTitle = make("TextLabel", textProps({
+	Parent = Notification, BackgroundColor3 = CONFIG.Shade2,
+	Size = UDim2.fromOffset(W, 24), FontFace = MONOBold, TextSize = 13, Text = "Notification",
+}))
+
+local NText = make("TextLabel", textProps({
+	Parent = Notification, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(8, 28), Size = UDim2.fromOffset(W - 16, 68),
+	TextSize = 14, Text = "", TextWrapped = true,
+}))
+
+local NClose = make("TextButton", textProps({
+	Parent = Notification, BackgroundTransparency = 1,
+	Position = UDim2.new(1, -22, 0, 2), Size = UDim2.fromOffset(20, 20),
+	Text = "X", TextSize = 12, ZIndex = 11,
+}))
+
+local function line(parent, y, color)
+	return make("Frame", {
+		Parent = parent, BackgroundColor3 = color, ZIndex = 11,
+		Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 1),
+	})
+end
+
+local function outline(parent)
+	make("UIStroke", { Parent = parent, Color = CONFIG.TextColor, Transparency = 0.7, Thickness = 1 })
+end
+
+outline(Holder)
+outline(Notification)
+line(Holder, TH - 1, CONFIG.TextColor)
+line(Holder, TH + CH - 1, CONFIG.Shade3)
+line(Notification, 23, CONFIG.TextColor)
+
+local notifyId    = 0
+local notifyShown = false
+
+local function notificationX()
+	local x = Holder.Position.X.Offset
+	if PARENT.AbsoluteSize.X + x >= W + GAP then return x - W - GAP end
+	return x + W + GAP
+end
+
+local function moveNotification(shown)
+	notifyShown = shown
+	Notification:TweenPosition(UDim2.new(1, notificationX(), 1, shown and -106 or 20), "Out", "Quart", 0.4, true)
+end
+
+local function notify(title, body, length)
+	notifyId = notifyId + 1
+	local id = notifyId
+	NTitle.Text = tostring(title)
+	NText.Text  = tostring(body)
+	moveNotification(true)
+	task.delay(length or 5, function()
+		if id == notifyId and PARENT.Parent then moveNotification(false) end
+	end)
+end
+
+track(NClose.MouseButton1Click, function()
+	notifyId = notifyId + 1
+	moveNotification(false)
+end)
+
+local function slide(visibleHeight, duration, state)
+	windowState = state
+	local x = Holder.Position.X.Offset
+	if touchOnly() and touchFocused then
+		Holder:TweenPosition(UDim2.new(1, x, 0, 0), "Out", "Quart", duration, true)
+		return
+	end
+	if stayOpen then visibleHeight = H end
+	Holder:TweenPosition(UDim2.new(1, x, 1, -visibleHeight), "Out", "Quart", duration, true)
+end
+
+local function expand()   slide(H,       0.2, "expanded")  end
+local function peek()     slide(TH + CH, 0.3, "peek")      end
+local function collapse() slide(TH,      0.4, "collapsed") end
+
+local function setSettings(open)
+	settingsOpen = open
+	Settings:TweenPosition(UDim2.fromOffset(0, open and TH + CH or H), "Out", "Quart", 0.3, true)
+	CMDsF.Visible = not open
+end
+
+local function isFriendOf(player)
+	local ok, result = pcall(function() return player:IsFriendsWith(LocalPlayer.UserId) end)
+	return ok and result == true
+end
+
+local function resolvePlayerQuery(query)
+	query = (query or ""):lower()
+	local lp  = LocalPlayer
+	local all = Players:GetPlayers()
+
+	if query == "" or query == "me" then return { lp } end
+	if query == "all" then return all end
+
+	local others = {}
+	for _, p in all do
+		if p ~= lp then others[#others + 1] = p end
+	end
+
+	if query == "others" then return others end
+	if query == "random" then
+		return #others > 0 and { others[math.random(#others)] } or {}
+	end
+
+	if query == "friends" or query == "nonfriends" then
+		local wantFriends = query == "friends"
+		local out = {}
+		for _, p in others do
+			if isFriendOf(p) == wantFriends then out[#out + 1] = p end
+		end
+		return out
+	end
+
+	if query == "nearest" or query == "farthest" then
+		local root = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if not root then return {} end
+		local wantNearest = query == "nearest"
+		local best, bestDist
+		for _, p in others do
+			if p.Character then
+				local d = p:DistanceFromCharacter(root.Position)
+				if not best or (wantNearest and d < bestDist) or (not wantNearest and d > bestDist) then
+					best, bestDist = p, d
+				end
+			end
+		end
+		return best and { best } or {}
+	end
+
+	local function collect(match)
+		local out = {}
+		for _, p in all do
+			if match(p.Name:lower()) or match(p.DisplayName:lower()) then out[#out + 1] = p end
+		end
+		return out
+	end
+
+	local exact = collect(function(name) return name == query end)
+	if #exact > 0 then return { exact[1] } end
+	local prefixed = collect(function(name) return name:sub(1, #query) == query end)
+	if #prefixed > 0 then return prefixed end
+	return collect(function(name) return name:find(query, 1, true) ~= nil end)
+end
+
+local function findPlayers(query)
+	if not query or query == "" then return {} end
+	local out, seen = {}, {}
+	for segment in query:gmatch("[^,]+") do
+		segment = segment:match("^%s*(.-)%s*$")
+		for _, p in resolvePlayerQuery(segment) do
+			if not seen[p] then
+				seen[p] = true
+				out[#out + 1] = p
+			end
+		end
+	end
+	return out
+end
+
+local function findPlayer(query)
+	return findPlayers(query)[1]
+end
+
+local function playerArg(args)
+	return table.concat(args, " ")
+end
+
+local function joinNames(players)
+	local names = {}
+	for _, p in players do names[#names + 1] = p.DisplayName end
+	local count = #names
+	if count <= 1 then return names[1] or "" end
+	return table.concat(names, ", ", 1, count - 1) .. ", and " .. names[count]
+end
+
+local cmds       = {}
+local lookup     = {}
+local suggestion = nil
+
+local ESCAPES = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&apos;" }
+
+local function updateGhost(input, query)
+	if not suggestion or not Cmdbar:IsFocused() then Ghost.Text = "" return end
+	local rest
+	if suggestion:sub(1, #query) == query then
+		rest = suggestion:sub(#query + 1)
+		if input:sub(-#query):lower() ~= query then rest = "" end
+	else
+		rest = "  > " .. suggestion
+	end
+	Ghost.Text = '<font transparency="1">' .. input:gsub(".", ESCAPES) .. "</font>" .. rest:gsub(".", ESCAPES)
+	Ghost.Visible = Ghost.TextBounds.X <= Ghost.AbsoluteSize.X
+end
+
+local function trim(s) return (s:match("^%s*(.-)%s*$")) end
+
+local function stripPrefix(s)
+	s = trim(s)
+	if not prefix:match("%w") and s:sub(1, #prefix) == prefix then s = trim(s:sub(#prefix + 1)) end
+	return s
+end
+
+local function findPartial(query)
+	for _, startsOnly in { true, false } do
+		for _, cmd in cmds do
+			for _, alias in cmd.aliases do
+				local at = alias:find(query, 1, true)
+				if at == 1 or (at and not startsOnly) then return cmd end
+			end
+		end
+	end
+	return nil
+end
+
+local function runSingle(text, partial)
+	local words = {}
+	for w in stripPrefix(text):gmatch("%S+") do table.insert(words, w) end
+	local name = table.remove(words, 1)
+	if not name then return end
+	local cmd = lookup[name:lower()] or (partial and findPartial(name:lower()))
+	if not cmd then notify("Unknown command", name) return end
+	local ok, err = pcall(cmd.func, words)
+	if not ok then notify("Command error", err) end
+end
+
+local function execCmd(raw, partial)
+	for segment in raw:gmatch("[^\\]+") do
+		local text = stripPrefix(segment)
+		local times, rest = text:match("^(%d+)%^(.+)$")
+		if times then
+			local interval, inner = rest:match("^([%d%.]+)%^(.+)$")
+			task.spawn(function()
+				for _ = 1, math.min(tonumber(times), 100) do
+					if not PARENT.Parent then break end
+					runSingle(inner or rest, partial)
+					task.wait(tonumber(interval) or 0)
+				end
+			end)
+		else
+			runSingle(text, partial)
+		end
+	end
+end
+
+local function filterList(input)
+	local segment = stripPrefix(input:match("[^\\]*$"))
+	segment = segment:gsub("^[%d%.%^]*%^", "")
+	local typed   = input:match("[^\\]*$")
+	local query   = (segment:match("^%S*") or ""):lower()
+	local hasArgs = query ~= "" and typed:match("%w%s") ~= nil
+	local count, topMatch, bestOrder = 0, nil, math.huge
+
+	for index, cmd in cmds do
+		local score, matched = nil, cmd.aliases[1]
+		if query == "" then
+			score = 0
+		else
+			for _, alias in cmd.aliases do
+				local at = alias:find(query, 1, true)
+				local s  = alias == query and 0 or (not hasArgs and at and (at == 1 and 1 or 2)) or nil
+				if s and (not score or s < score) then score, matched = s, alias end
+			end
+		end
+		cmd.button.Visible = score ~= nil
+		if score then
+			count += 1
+			local order = score * 1000 + index
+			cmd.button.LayoutOrder = order
+			if order < bestOrder then bestOrder, topMatch = order, matched end
+		end
+	end
+
+	CMDsF.CanvasPosition = Vector2.zero
+	suggestion = (query ~= "" and not hasArgs) and topMatch or nil
+	updateGhost(input, query)
+	return count, hasArgs
+end
+
+local function autoComplete(name)
+	local head  = Cmdbar.Text:match("^(.*\\)") or ""
+	local tail  = Cmdbar.Text:sub(#head + 1)
+	local typed = tail:match("^[^%s]*")
+	Cmdbar.Text = head .. name .. tail:sub(#typed + 1)
+	Cmdbar.CursorPosition = #Cmdbar.Text + 1
+end
+
+local sectionOrder = 0
+
+local function addSeparator()
+	sectionOrder += 1
+	make("Frame", {
+		Parent = CMDsF, BackgroundColor3 = CONFIG.Shade3,
+		Size = UDim2.new(1, 0, 0, 1),
+		LayoutOrder = sectionOrder * 1000 - 1,
+	})
+end
+
+local function addCmd(label, aliases, description, func)
+	sectionOrder += 1
+	local argPart     = label:match("%[.-%]")
+	local displayText = table.concat(aliases, " / ") .. (argPart and (" " .. argPart) or "")
+	local btn = make("TextButton", textProps({
+		Parent = CMDsF, BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, ROW), TextSize = 13,
+		Text = displayText, TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		LayoutOrder = sectionOrder * 1000,
+	}))
+	make("UIPadding", { Parent = btn, PaddingLeft = UDim.new(0, 4) })
+	track(btn.MouseButton1Click, function()
+		Cmdbar.Text = aliases[1] .. (argPart and " " or "")
+		Cmdbar:CaptureFocus()
+		Cmdbar.CursorPosition = #Cmdbar.Text + 1
+		filterList(Cmdbar.Text)
+	end)
+	track(btn.MouseEnter, function() btn.TextColor3 = CONFIG.Accent end)
+	track(btn.MouseLeave, function() btn.TextColor3 = CONFIG.TextColor end)
+	local entry = { label = label, aliases = aliases, description = description, func = func, button = btn }
+	table.insert(cmds, entry)
+	for _, a in aliases do lookup[a:lower()] = entry end
+	return entry
+end
+
+local function getRoot(char)
+	return char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso"))
+end
+
+local function getHumanoid(char)
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function whenCharacterReady(char, callback)
+	task.spawn(function()
+		if char:WaitForChild("HumanoidRootPart", 10) then callback() end
+	end)
+end
+
+local function killCharacter()
+	local char = LocalPlayer.Character
+	local hum  = getHumanoid(char)
+	if hum then
+		hum:ChangeState(Enum.HumanoidStateType.Dead)
+	elseif char then
+		pcall(function() char:BreakJoints() end)
+	end
+end
+
+local function copyText(text, shown)
+	local copy = setclipboard or toclipboard or set_clipboard
+	if type(copy) ~= "function" then
+		notify("Clipboard", "Your executor has no clipboard function")
+		return
+	end
+	if not pcall(copy, tostring(text)) then
+		notify("Clipboard", "Copy failed")
+		return
+	end
+	notify("Clipboard", "Copied: " .. tostring(shown or text))
+end
+
+local function getRequestFunction()
+	if type(request) == "function" then return request end
+	if type(http_request) == "function" then return http_request end
+	if type(syn) == "table" and type(syn.request) == "function" then return syn.request end
+	if type(http) == "table" and type(http.request) == "function" then return http.request end
+	return nil
+end
+
+local function safeGet(url)
+	local req = getRequestFunction()
+	if req then
+		local ok, res = pcall(req, { Url = url, Method = "GET" })
+		if ok and type(res) == "table" and res.Body then return res.Body end
+	end
+	local ok, body = pcall(function() return game:HttpGet(url) end)
+	if ok then return body end
+	return nil
+end
+
+local function jsonDecode(body)
+	local ok, data = pcall(function() return HttpService:JSONDecode(body) end)
+	if ok then return data end
+	return nil
+end
+
+local function tryLoading(url)
+	task.spawn(function()
+		local source = safeGet(url)
+		if not source then notify("Load error", "Could not fetch " .. url) return end
+		local compile = loadstring or load
+		if not compile then notify("Load error", "Your executor has no loadstring") return end
+		local fn, err = compile(source)
+		if fn then task.spawn(fn) else notify("Load error", tostring(err)) end
+	end)
+end
+
+local function fetchServers(pages, sortOrder)
+	local out, cursor = {}, nil
+	for _ = 1, pages do
+		local url = "https://games.roblox.com/v1/games/" .. game.PlaceId
+			.. "/servers/Public?sortOrder=" .. (sortOrder or "Desc") .. "&limit=100&excludeFullGames=true"
+			.. (cursor and ("&cursor=" .. cursor) or "")
+		local body = safeGet(url)
+		if not body then break end
+		local data = jsonDecode(body)
+		if not (type(data) == "table" and type(data.data) == "table") then break end
+		for _, s in data.data do
+			if type(s) == "table" and s.id ~= game.JobId
+				and tonumber(s.playing) and tonumber(s.maxPlayers)
+				and s.playing < s.maxPlayers then
+				out[#out + 1] = s
+			end
+		end
+		cursor = data.nextPageCursor
+		if not cursor then break end
+	end
+	return out
+end
+
+local function rejoinServer()
+	pcall(function()
+		if #Players:GetPlayers() <= 1 then
+			LocalPlayer:Kick("\nRejoining...")
+			task.wait()
+			TeleportService:Teleport(game.PlaceId, LocalPlayer)
+		else
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+		end
+	end)
+end
+
+local function hopToPlayerCountExtreme(label, sortOrder, wantLowest)
+	task.spawn(function()
+		local best
+		for _, s in fetchServers(3, sortOrder) do
+			local count = tonumber(s.playing)
+			if count and (not best
+				or (wantLowest and count < best.playing)
+				or (not wantLowest and count > best.playing)) then
+				best = { id = s.id, playing = count }
+			end
+		end
+		if not best then notify(label, "No other server found") return end
+		notify(label, "Joining a server with " .. best.playing .. " players")
+		TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
+	end)
+end
+
+addCmd("rejoin", {"rejoin", "rj"}, "Rejoin this server", rejoinServer)
+
+addCmd("serverhop", {"serverhop", "shop"}, "Hop to a random server", function()
+	task.spawn(function()
+		local servers = fetchServers(1)
+		if #servers > 0 then
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, servers[math.random(#servers)].id, LocalPlayer)
+		else
+			notify("Serverhop", "No other server found")
+		end
+	end)
+end)
+
+addCmd("pinghop", {"pinghop", "phop"}, "Join the lowest-ping server", function()
+	task.spawn(function()
+		local best
+		for _, s in fetchServers(3) do
+			local ping = tonumber(s.ping)
+			if ping and (not best or ping < best.ping) then best = { id = s.id, ping = ping } end
+		end
+		if not best then notify("Ping Hop", "No other server found") return end
+		notify("Ping Hop", "Joining a " .. best.ping .. " ms server")
+		TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
+	end)
+end)
+
+addCmd("lowestserver", {"lowestserver", "lshop"}, "Join the emptiest server", function()
+	hopToPlayerCountExtreme("Lowest Server", "Asc", true)
+end)
+
+addCmd("highestserver", {"highestserver", "hshop"}, "Join the fullest non-full server", function()
+	hopToPlayerCountExtreme("Highest Server", "Desc", false)
+end)
+
+local autoRejoinConn = nil
+addCmd("autorejoin", {"autorejoin", "autorj"}, "Toggle rejoining after a disconnect", function()
+	if autoRejoinConn then
+		autoRejoinConn:Disconnect()
+		autoRejoinConn = nil
+		notify("Auto Rejoin", "Disabled")
+		return
+	end
+	autoRejoinConn = GuiService.ErrorMessageChanged:Connect(function()
+		if GuiService:GetErrorMessage() ~= "" then rejoinServer() end
+	end)
+	notify("Auto Rejoin", "Enabled")
+end)
+
+addSeparator()
+
+local espActive    = false
+local espEntries   = {}
+local espCharConns = {}
+local espConns     = {}
+
+local function espDestroyEntry(p)
+	local e = espEntries[p]
+	if not e then return end
+	if e.hl then pcall(function() e.hl:Destroy() end) end
+	if e.bb then pcall(function() e.bb:Destroy() end) end
+	espEntries[p] = nil
+end
+
+local function espEnsure(p)
+	if p == LocalPlayer then return end
+	local char = p.Character
+	local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))
+	local head = char and (char:FindFirstChild("Head") or root)
+	if not (char and root and head) then espDestroyEntry(p) return end
+
+	local e = espEntries[p]
+	if not e then e = {} espEntries[p] = e end
+
+	if not e.hl then
+		local hl = Instance.new("Highlight")
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Parent    = guiRoot()
+		e.hl = hl
+	end
+	e.hl.Adornee             = char
+	e.hl.FillColor           = CONFIG.Accent
+	e.hl.OutlineColor        = CONFIG.Accent
+	e.hl.FillTransparency    = 0.92
+	e.hl.OutlineTransparency = 0.3
+
+	if not e.bb then
+		local bb = Instance.new("BillboardGui")
+		bb.AlwaysOnTop = true
+		bb.LightInfluence = 0
+		bb.Size = UDim2.fromOffset(200, 30)
+		bb.StudsOffsetWorldSpace = Vector3.new(0, 3.5, 0)
+		bb.Parent = guiRoot()
+		local lbl = Instance.new("TextLabel")
+		lbl.BackgroundTransparency = 1
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.FontFace = MONO
+		lbl.TextSize = 13
+		lbl.TextColor3 = CONFIG.TextColor
+		lbl.TextStrokeTransparency = 0.5
+		lbl.Parent = bb
+		e.bb  = bb
+		e.lbl = lbl
+	end
+	e.bb.Adornee = head
+
+	local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local dist   = myRoot and math.floor((myRoot.Position - root.Position).Magnitude + 0.5) or 0
+	local hum    = char:FindFirstChildOfClass("Humanoid")
+	local hp     = hum and hum.MaxHealth > 0 and math.floor(hum.Health / hum.MaxHealth * 100) or 0
+	e.lbl.Text = p.DisplayName .. "  [" .. dist .. " st | " .. hp .. "%]"
+end
+
+local function espUnwatch(p)
+	local c = espCharConns[p]
+	if c then c:Disconnect() espCharConns[p] = nil end
+end
+
+local function espWatch(p)
+	if p == LocalPlayer or espCharConns[p] then return end
+	espCharConns[p] = p.CharacterAdded:Connect(function(char)
+		whenCharacterReady(char, function()
+			if espActive then espEnsure(p) end
+		end)
+	end)
+end
+
+local function espRemove(p)
+	espDestroyEntry(p)
+	espUnwatch(p)
+end
+
+local function espRefresh()
+	local alive = {}
+	for _, p in Players:GetPlayers() do
+		if p ~= LocalPlayer then
+			alive[p] = true
+			espWatch(p)
+			espEnsure(p)
+		end
+	end
+	for p in espEntries do
+		if not alive[p] then espRemove(p) end
+	end
+end
+
+local function espStart()
+	table.insert(espConns, Players.PlayerAdded:Connect(function(p)
+		espWatch(p)
+		task.defer(espEnsure, p)
+	end))
+	table.insert(espConns, Players.PlayerRemoving:Connect(espRemove))
+	local elapsed = 0
+	table.insert(espConns, RunService.Heartbeat:Connect(function(dt)
+		elapsed += dt
+		if elapsed < 0.2 then return end
+		elapsed = 0
+		espRefresh()
+	end))
+	espRefresh()
+end
+
+local function espStop()
+	for _, c in espConns do c:Disconnect() end
+	table.clear(espConns)
+	for p in espEntries do espDestroyEntry(p) end
+	for p in espCharConns do espUnwatch(p) end
+end
+
+addCmd("esp", {"esp"}, "Show all players through walls", function()
+	if espActive then notify("ESP", "Already active") return end
+	espActive = true
+	espStart()
+	notify("ESP", "Enabled")
+end)
+
+addCmd("unesp", {"unesp"}, "Disable ESP", function()
+	if not espActive then notify("ESP", "Not active") return end
+	espActive = false
+	espStop()
+	notify("ESP", "Disabled")
+end)
+
+local hlTargets = {}
+
+local function applyHighlight(p)
+	local entry = hlTargets[p]
+	local char = p.Character
+	if not (entry and char) then return end
+	if not entry.hl then
+		local hl = Instance.new("Highlight")
+		hl.FillColor           = CONFIG.Accent
+		hl.OutlineColor        = CONFIG.Accent
+		hl.FillTransparency    = 0.7
+		hl.OutlineTransparency = 0
+		hl.Parent = guiRoot()
+		entry.hl = hl
+	end
+	entry.hl.Adornee = char
+end
+
+local function removeHighlight(p)
+	local entry = hlTargets[p]
+	if not entry then return false end
+	entry.conn:Disconnect()
+	if entry.hl then entry.hl:Destroy() end
+	hlTargets[p] = nil
+	return true
+end
+
+track(Players.PlayerRemoving, removeHighlight)
+
+addCmd("highlight [player]", {"highlight", "hl"}, "Highlight players (comma separated)", function(args)
+	local targets = findPlayers(playerArg(args))
+	if #targets == 0 then notify("Highlight", "Player not found") return end
+	local active, pending = {}, {}
+	for _, p in targets do
+		if not hlTargets[p] then
+			hlTargets[p] = {
+				conn = p.CharacterAdded:Connect(function(char)
+					whenCharacterReady(char, function() applyHighlight(p) end)
+				end),
+			}
+		end
+		if p.Character then
+			applyHighlight(p)
+			active[#active + 1] = p
+		else
+			pending[#pending + 1] = p
+		end
+	end
+	local parts = {}
+	if #active > 0 then parts[#parts + 1] = "Highlighted " .. joinNames(active) end
+	if #pending > 0 then parts[#parts + 1] = joinNames(pending) .. " will be highlighted on spawn" end
+	notify("Highlight", table.concat(parts, ". "))
+end)
+
+addCmd("unhighlight [player]", {"unhighlight", "unhl"}, "Remove player highlight (comma separated)", function(args)
+	local targets = findPlayers(playerArg(args))
+	if #targets == 0 then notify("Highlight", "Player not found") return end
+	local removed = {}
+	for _, p in targets do
+		if removeHighlight(p) then removed[#removed + 1] = p end
+	end
+	if #removed > 0 then
+		notify("Highlight", "Removed from " .. joinNames(removed))
+	else
+		notify("Highlight", "None of those players were highlighted")
+	end
+end)
+
+local viewTarget, viewDied, viewChanged = nil, nil, nil
+
+local function stopView()
+	if viewDied    then viewDied:Disconnect()    viewDied    = nil end
+	if viewChanged then viewChanged:Disconnect() viewChanged = nil end
+	viewTarget = nil
+	pcall(function() workspace.CurrentCamera.CameraSubject = LocalPlayer.Character end)
+end
+
+addCmd("view [player]", {"view", "spectate"}, "Spectate a player's camera", function(args)
+	local target = findPlayer(playerArg(args))
+	if not target then notify("View", "Player not found") return end
+	if target == LocalPlayer then notify("View", "Cannot view yourself") return end
+	stopView()
+	viewTarget = target
+	workspace.CurrentCamera.CameraSubject = target.Character
+	notify("Spectate", "Viewing " .. target.DisplayName)
+	local function reapply()
+		if viewTarget == target and target.Character then
+			workspace.CurrentCamera.CameraSubject = target.Character
+		end
+	end
+	viewDied    = target.CharacterAdded:Connect(function() task.wait() reapply() end)
+	viewChanged = workspace.CurrentCamera:GetPropertyChangedSignal("CameraSubject"):Connect(reapply)
+end)
+
+addCmd("unview", {"unview", "unspectate"}, "Stop spectating", function()
+	stopView()
+	notify("Spectate", "View turned off")
+end)
+
+addCmd("firstperson", {"firstperson", "firstp", "fp"}, "Lock camera to first person", function()
+	LocalPlayer.CameraMode = Enum.CameraMode.LockFirstPerson
+	notify("Camera", "First person")
+end)
+
+addCmd("thirdperson", {"thirdperson", "thirdp"}, "Unlock from first person", function()
+	LocalPlayer.CameraMode = Enum.CameraMode.Classic
+	notify("Camera", "Third person")
+end)
+
+local ucSaved, ucConns = {}, {}
+
+local function applyUnlockCam()
+	LocalPlayer.CameraMode = Enum.CameraMode.Classic
+	LocalPlayer.CameraMinZoomDistance = 0.5
+	LocalPlayer.CameraMaxZoomDistance = math.huge
+end
+
+local function stopUnlockCam()
+	for _, c in ucConns do c:Disconnect() end
+	table.clear(ucConns)
+	if ucSaved.mode then
+		LocalPlayer.CameraMode = ucSaved.mode
+		LocalPlayer.CameraMaxZoomDistance = ucSaved.maxZoom
+		LocalPlayer.CameraMinZoomDistance = ucSaved.minZoom
+	end
+	ucSaved = {}
+end
+
+addCmd("unlockcamera", {"unlockcamera", "unlockcam"}, "Bypass forced first person and zoom limits", function()
+	if #ucConns > 0 then notify("UnlockCam", "Already active") return end
+	ucSaved = {
+		mode    = LocalPlayer.CameraMode,
+		maxZoom = LocalPlayer.CameraMaxZoomDistance,
+		minZoom = LocalPlayer.CameraMinZoomDistance,
+	}
+	applyUnlockCam()
+	for _, property in { "CameraMode", "CameraMaxZoomDistance", "CameraMinZoomDistance" } do
+		table.insert(ucConns, LocalPlayer:GetPropertyChangedSignal(property):Connect(applyUnlockCam))
+	end
+	table.insert(ucConns, LocalPlayer.CharacterAdded:Connect(function()
+		task.wait(0.1)
+		applyUnlockCam()
+	end))
+	notify("UnlockCam", "Enabled")
+end)
+
+addCmd("ununlockcam", {"ununlockcam", "uuc"}, "Stop unlock camera", function()
+	stopUnlockCam()
+	notify("UnlockCam", "Disabled")
+end)
+
+addCmd("fixcamera", {"fixcamera", "fixcam"}, "Put your camera back to normal", function()
+	local cam = workspace.CurrentCamera
+	local hum = getHumanoid(LocalPlayer.Character)
+	stopView()
+	cam.CameraType = Enum.CameraType.Custom
+	if hum then cam.CameraSubject = hum end
+	cam.FieldOfView = 70
+	LocalPlayer.CameraMode = Enum.CameraMode.Classic
+	LocalPlayer.CameraMinZoomDistance = StarterPlayer.CameraMinZoomDistance
+	LocalPlayer.CameraMaxZoomDistance = math.max(StarterPlayer.CameraMaxZoomDistance, 128)
+	notify("Camera", "Reset")
+end)
+
+local fbSaved = nil
+
+local function restoreFullbright()
+	if not fbSaved then return end
+	Lighting.Brightness     = fbSaved.Brightness
+	Lighting.ClockTime      = fbSaved.ClockTime
+	Lighting.FogEnd         = fbSaved.FogEnd
+	Lighting.GlobalShadows  = fbSaved.GlobalShadows
+	Lighting.OutdoorAmbient = fbSaved.OutdoorAmbient
+	fbSaved = nil
+end
+
+addCmd("fullbright", {"fullbright", "fb"}, "Remove darkness and shadows", function()
+	if not fbSaved then
+		fbSaved = {
+			Brightness     = Lighting.Brightness,
+			ClockTime      = Lighting.ClockTime,
+			FogEnd         = Lighting.FogEnd,
+			GlobalShadows  = Lighting.GlobalShadows,
+			OutdoorAmbient = Lighting.OutdoorAmbient,
+		}
+	end
+	Lighting.Brightness     = 2
+	Lighting.ClockTime      = 14
+	Lighting.FogEnd         = 100000
+	Lighting.GlobalShadows  = false
+	Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
+	notify("Fullbright", "Enabled")
+end)
+
+addCmd("unfullbright", {"unfullbright", "unfb"}, "Restore original lighting", function()
+	if not fbSaved then notify("Fullbright", "Not active") return end
+	restoreFullbright()
+	notify("Fullbright", "Disabled")
+end)
+
+local fogSaved = nil
+
+local function restoreFog()
+	if not fogSaved then return end
+	Lighting.FogEnd = fogSaved.FogEnd
+	for _, atmosphere in fogSaved.atmospheres do atmosphere.Parent = Lighting end
+	fogSaved = nil
+end
+
+addCmd("nofog", {"nofog"}, "Remove fog and atmosphere", function()
+	if not fogSaved then
+		fogSaved = { FogEnd = Lighting.FogEnd, atmospheres = {} }
+	end
+	Lighting.FogEnd = 100000
+	for _, v in Lighting:GetDescendants() do
+		if v:IsA("Atmosphere") then
+			table.insert(fogSaved.atmospheres, v)
+			v.Parent = nil
+		end
+	end
+	notify("Fog", "Removed")
+end)
+
+addCmd("unfog", {"unfog"}, "Restore fog and atmosphere", function()
+	if not fogSaved then notify("Fog", "Nothing to restore") return end
+	restoreFog()
+	notify("Fog", "Restored")
+end)
+
+local xrayParts = setmetatable({}, { __mode = "k" })
+
+local function isCharacterPart(part)
+	local parent = part.Parent
+	if not parent then return true end
+	if parent:FindFirstChildWhichIsA("Humanoid") then return true end
+	local grandparent = parent.Parent
+	return grandparent ~= nil and grandparent:FindFirstChildWhichIsA("Humanoid") ~= nil
+end
+
+local function xrayRestore()
+	for part, previous in xrayParts do
+		if part.Parent then part.LocalTransparencyModifier = previous end
+	end
+	table.clear(xrayParts)
+end
+
+addCmd("xray", {"xray"}, "See through world parts", function()
+	for _, v in workspace:GetDescendants() do
+		if v:IsA("BasePart") and not v:IsA("Terrain") and not xrayParts[v] and not isCharacterPart(v) then
+			xrayParts[v] = v.LocalTransparencyModifier
+			v.LocalTransparencyModifier = CONFIG.XrayTransparency
+		end
+	end
+	notify("X-Ray", "Enabled")
+end)
+
+addCmd("unxray", {"unxray", "noxray"}, "Disable x-ray", function()
+	xrayRestore()
+	notify("X-Ray", "Disabled")
+end)
+
+local nvEffect = nil
+
+local function removeNightVision()
+	if nvEffect then nvEffect:Destroy() nvEffect = nil end
+end
+
+addCmd("nightvision", {"nightvision", "nv"}, "Green-tinted night vision", function()
+	if nvEffect then notify("Night Vision", "Already active") return end
+	local nv = CONFIG.NightVision
+	local effect = Instance.new("ColorCorrectionEffect")
+	effect.Name       = randomString()
+	effect.TintColor  = nv.Tint
+	effect.Brightness = nv.Brightness
+	effect.Contrast   = nv.Contrast
+	effect.Saturation = nv.Saturation
+	effect.Parent     = Lighting
+	nvEffect = effect
+	notify("Night Vision", "Enabled")
+end)
+
+addCmd("unnightvision", {"unnightvision", "unnv"}, "Disable night vision", function()
+	if not nvEffect then notify("Night Vision", "Not active") return end
+	removeNightVision()
+	notify("Night Vision", "Disabled")
+end)
+
+addSeparator()
+
+addCmd("reset", {"reset", "rs"}, "Kill your character", killCharacter)
+
+addCmd("refresh", {"refresh", "re"}, "Respawn at your current position", function()
+	local char = LocalPlayer.Character
+	if not (char and getRoot(char)) then notify("Refresh", "No character") return end
+	local savedPivot = char:GetPivot()
+	local conn
+	conn = LocalPlayer.CharacterAdded:Connect(function(newChar)
+		conn:Disconnect()
+		if newChar:WaitForChild("HumanoidRootPart", 10) then
+			newChar:PivotTo(savedPivot)
+			task.wait(0.1)
+			newChar:PivotTo(savedPivot)
+		end
+	end)
+	killCharacter()
+end)
+
+addCmd("goto [player]", {"goto", "to"}, "Teleport to a player", function(args)
+	local char = LocalPlayer.Character
+	local hum  = getHumanoid(char)
+	if not hum then return end
+	if hum.SeatPart then hum.Sit = false task.wait(0.1) end
+	local target = findPlayer(playerArg(args))
+	if not target then notify("Goto", "Player not found") return end
+	local tc = target.Character
+	if not tc then notify("Goto", target.Name .. " has no character") return end
+	local pivot = tc:GetPivot()
+	char:PivotTo(CFrame.new(pivot.Position + pivot.LookVector * 3, pivot.Position))
+	local root = getRoot(char)
+	if root then root.AssemblyLinearVelocity = Vector3.zero end
+end)
+
+local flyConns, flyBodies = {}, {}
+local flySpeed, vflySpeed = 1, 1
+
+local function stopFly()
+	for _, c in flyConns do c:Disconnect() end
+	table.clear(flyConns)
+	for _, b in flyBodies do b:Destroy() end
+	table.clear(flyBodies)
+	local hum = getHumanoid(LocalPlayer.Character)
+	if hum then hum.PlatformStand = false end
+end
+
+local function keyAxis(positive, negative)
+	if UserInputService:GetFocusedTextBox() then return 0 end
+	return (UserInputService:IsKeyDown(positive) and 1 or 0) - (UserInputService:IsKeyDown(negative) and 1 or 0)
+end
+
+local function startFly(vehicle)
+	stopFly()
+	local char = LocalPlayer.Character
+	local hum, root = getHumanoid(char), getRoot(char)
+	if not (hum and root) then notify("Fly", "No character") return false end
+
+	local control = nil
+	if touchOnly() then
+		local ok, module = pcall(function()
+			local playerModule = LocalPlayer.PlayerScripts:WaitForChild("PlayerModule", 5)
+			return require(playerModule:WaitForChild("ControlModule", 5))
+		end)
+		if not ok then notify("Fly", "Touch controls unavailable") return false end
+		control = module
+	end
+
+	local gyro = Instance.new("BodyGyro")
+	gyro.P = 9e4
+	gyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+	gyro.CFrame = root.CFrame
+	gyro.Parent = root
+
+	local velocity = Instance.new("BodyVelocity")
+	velocity.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+	velocity.Velocity = Vector3.zero
+	velocity.Parent = root
+
+	table.insert(flyBodies, gyro)
+	table.insert(flyBodies, velocity)
+
+	table.insert(flyConns, RunService.RenderStepped:Connect(function()
+		local cam = workspace.CurrentCamera
+		if not root:IsDescendantOf(workspace) then stopFly() return end
+		if not vehicle then hum.PlatformStand = true end
+
+		local move
+		if control then
+			local direction = control:GetMoveVector()
+			move = cam.CFrame.RightVector * direction.X - cam.CFrame.LookVector * direction.Z
+		else
+			move = cam.CFrame.LookVector * keyAxis(Enum.KeyCode.W, Enum.KeyCode.S)
+				+ cam.CFrame.RightVector * keyAxis(Enum.KeyCode.D, Enum.KeyCode.A)
+				+ Vector3.yAxis * (keyAxis(Enum.KeyCode.E, Enum.KeyCode.Q) * 2)
+		end
+		velocity.Velocity = move * (vehicle and vflySpeed or flySpeed) * CONFIG.FlyStudsPerSecond
+		gyro.CFrame = cam.CFrame
+	end))
+	return true
+end
+
+addCmd("fly", {"fly"}, "Fly (WASD/QE)", function()
+	if startFly(false) then notify("Fly", "Active - WASD/QE") end
+end)
+
+addCmd("unfly", {"unfly"}, "Stop flying", function()
+	stopFly()
+	notify("Fly", "Stopped")
+end)
+
+addCmd("flyspeed [n]", {"flyspeed", "fspeed"}, "Set fly speed multiplier", function(args)
+	local v = tonumber(args[1])
+	if not v then notify("Fly", "Enter a number") return end
+	flySpeed = math.clamp(v, 0.1, 100)
+	notify("Fly", "Speed set to " .. flySpeed)
+end)
+
+addCmd("vehiclefly [n]", {"vehiclefly", "vfly"}, "Fly while seated in a vehicle (unfly stops it)", function(args)
+	local v = tonumber(args[1])
+	if v then vflySpeed = math.clamp(v, 0.1, 100) end
+	if startFly(true) then notify("Vehicle Fly", "Active - speed " .. vflySpeed) end
+end)
+
+local noclipConn  = nil
+local noclipParts = {}
+
+addCmd("noclip", {"noclip"}, "Disable collision on your character", function()
+	if noclipConn then noclipConn:Disconnect() end
+	table.clear(noclipParts)
+	noclipConn = RunService.Stepped:Connect(function()
+		local char = LocalPlayer.Character
+		if not char then return end
+		for _, p in char:GetDescendants() do
+			if p:IsA("BasePart") and p.CanCollide then
+				p.CanCollide = false
+				noclipParts[p] = true
+			end
+		end
+	end)
+	notify("Noclip", "Enabled")
+end)
+
+addCmd("clip", {"clip", "unnoclip"}, "Re-enable collision", function()
+	if noclipConn then noclipConn:Disconnect() noclipConn = nil end
+	for p in noclipParts do if p.Parent then p.CanCollide = true end end
+	table.clear(noclipParts)
+	notify("Noclip", "Disabled")
+end)
+
+addCmd("speed [n]", {"speed", "ws"}, "Set walk speed", function(args)
+	local hum = getHumanoid(LocalPlayer.Character)
+	if not hum then notify("Speed", "No humanoid") return end
+	local v = tonumber(args[1]) or 16
+	hum.WalkSpeed = v
+	notify("Speed", "Set to " .. v)
+end)
+
+addCmd("jumppower [n]", {"jumppower", "jp"}, "Set jump power", function(args)
+	local hum = getHumanoid(LocalPlayer.Character)
+	if not hum then notify("Jump", "No humanoid") return end
+	local v = tonumber(args[1]) or 50
+	if hum.UseJumpPower then hum.JumpPower = v else hum.JumpHeight = v end
+	notify("Jump Power", "Set to " .. v)
+end)
+
+local infJump = nil
+addCmd("infinitejump", {"infinitejump", "infjump"}, "Enable infinite jump", function()
+	if infJump then infJump:Disconnect() end
+	local db = false
+	infJump = UserInputService.JumpRequest:Connect(function()
+		if db then return end
+		db = true
+		local hum = getHumanoid(LocalPlayer.Character)
+		if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+		task.wait()
+		db = false
+	end)
+	notify("Infinite Jump", "Enabled")
+end)
+
+addCmd("uninfinitejump", {"uninfinitejump", "uninfjump"}, "Disable infinite jump", function()
+	if infJump then infJump:Disconnect() infJump = nil end
+	notify("Infinite Jump", "Disabled")
+end)
+
+local clingConn = nil
+
+local function stopCling()
+	if clingConn then clingConn:Disconnect() clingConn = nil end
+end
+
+addCmd("cling [player]", {"cling", "latch"}, "Latch onto the back of a player", function(args)
+	local target = findPlayer(playerArg(args))
+	if not target then notify("Cling", "Player not found") return end
+	if target == LocalPlayer then notify("Cling", "Cannot cling to yourself") return end
+	stopCling()
+	clingConn = RunService.Heartbeat:Connect(function()
+		if target.Parent ~= Players then
+			stopCling()
+			notify("Cling", target.Name .. " left the server")
+			return
+		end
+		local myRoot    = getRoot(LocalPlayer.Character)
+		local theirRoot = getRoot(target.Character)
+		if not (myRoot and theirRoot) then return end
+		myRoot.CFrame = theirRoot.CFrame * CFrame.new(0, 0, CONFIG.ClingBackOffset)
+		myRoot.AssemblyLinearVelocity  = Vector3.zero
+		myRoot.AssemblyAngularVelocity = Vector3.zero
+	end)
+	notify("Cling", "Latched onto " .. target.DisplayName)
+end)
+
+addCmd("uncling", {"uncling", "unlatch"}, "Let go of the player you latched onto", function()
+	if not clingConn then notify("Cling", "Not latched") return end
+	stopCling()
+	notify("Cling", "Released")
+end)
+
+addSeparator()
+
+addCmd("explorer", {"explorer", "dex"}, "Load Dex Explorer", function()
+	notify("Loading", "Hold on a sec")
+	tryLoading("https://raw.githubusercontent.com/infyiff/backup/refs/heads/main/dexplusplus.lua")
+end)
+
+addCmd("remotespy", {"remotespy", "rspy"}, "Load RemoteSpy (Cobalt)", function()
+	notify("Loading", "Hold on a sec")
+	tryLoading("https://gitlab.com/upio/cobalt/-/releases/permalink/latest/downloads/Cobalt.luau")
+end)
+
+addCmd("animationlogger", {"animationlogger", "animlogger"}, "Load Animation Logger", function()
+	notify("Loading", "Hold on a sec")
+	tryLoading("https://raw.githubusercontent.com/infyiff/backup/refs/heads/main/animationlogger.lua")
+end)
+
+addCmd("audiologger", {"audiologger", "alogger"}, "Load Audio Logger", function()
+	notify("Loading", "Hold on a sec")
+	tryLoading("https://raw.githubusercontent.com/infyiff/backup/main/audiologger.lua")
+end)
+
+addCmd("savegame", {"savegame", "saveplace"}, "Save game to workspace", function()
+	local si = saveinstance
+	if si then
+		notify("Saving", "Downloading game - this may take a while")
+		task.spawn(function()
+			si()
+			notify("Game Saved", "Saved to your exploit workspace folder")
+		end)
+	else
+		notify("Incompatible", "Your executor does not support saveinstance")
+	end
+end)
+
+addCmd("copyjobid", {"copyjobid"}, "Copy current server Job ID", function()
+	copyText("roblox://placeId=" .. game.PlaceId .. "&gameInstanceId=" .. game.JobId, game.JobId)
+end)
+
+addCmd("joinjobid [jobid]", {"joinjobid"}, "Join a server by Job ID", function(args)
+	if not args[1] then notify("JoinJobId", "Provide a Job ID") return end
+	local ok, err = pcall(function()
+		TeleportService:TeleportToPlaceInstance(game.PlaceId, args[1], LocalPlayer)
+	end)
+	if ok then notify("JoinJobId", "Joining " .. args[1])
+	else      notify("JoinJobId", tostring(err)) end
+end)
+
+addSeparator()
+
+addCmd("copyplaceid", {"copyplaceid", "placeid"}, "Copy this game's Place ID", function()
+	copyText(game.PlaceId)
+end)
+
+addCmd("copyposition [player]", {"copyposition", "copypos"}, "Copy a player's position (default: you)", function(args)
+	local target = LocalPlayer
+	if #args > 0 then
+		target = findPlayer(playerArg(args))
+		if not target then notify("Copy Position", "Player not found") return end
+	end
+	local root = getRoot(target.Character)
+	if not root then notify("Copy Position", "Missing character") return end
+	local p = root.Position
+	copyText(string.format("%d, %d, %d", math.round(p.X), math.round(p.Y), math.round(p.Z)))
+end)
+
+addCmd("teleportposition [x y z]", {"teleportposition", "tpposition", "tppos"}, "Teleport to coordinates", function(args)
+	local numbers = {}
+	for token in (playerArg(args):gsub(",", " ")):gmatch("%S+") do
+		numbers[#numbers + 1] = tonumber(token)
+	end
+	local x, y, z = numbers[1], numbers[2], numbers[3]
+	if not (x and y and z) then notify("TP Position", "Usage: tppos x y z") return end
+	local char = LocalPlayer.Character
+	local root = getRoot(char)
+	if not (char and root) then notify("TP Position", "No character") return end
+	char:PivotTo(CFrame.new(x, y, z))
+	root.AssemblyLinearVelocity = Vector3.zero
+end)
+
+addCmd("noclickdetectorlimits", {"noclickdetectorlimits", "nocdlimits"}, "Remove ClickDetector distance limits", function()
+	for _, v in workspace:GetDescendants() do
+		if v:IsA("ClickDetector") then v.MaxActivationDistance = math.huge end
+	end
+	notify("ClickDetectors", "Limits removed")
+end)
+
+addCmd("noproximitypromptlimits", {"noproximitypromptlimits", "nopplimits"}, "Remove ProximityPrompt distance limits", function()
+	for _, v in workspace:GetDescendants() do
+		if v:IsA("ProximityPrompt") then v.MaxActivationDistance = math.huge end
+	end
+	notify("ProximityPrompts", "Limits removed")
+end)
+
+local instantPPConn = nil
+addCmd("instantproximityprompts", {"instantproximityprompts", "instantpp"}, "Fire ProximityPrompts instantly on hold", function()
+	local fpp = fireproximityprompt
+	if not fpp then notify("Incompatible", "Missing fireproximityprompt") return end
+	if instantPPConn then instantPPConn:Disconnect() end
+	instantPPConn = ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt)
+		fpp(prompt)
+	end)
+	notify("InstantPP", "Enabled")
+end)
+
+addCmd("uninstantproximityprompts", {"uninstantproximityprompts", "uninstantpp"}, "Disable instant proximity prompts", function()
+	if instantPPConn then instantPPConn:Disconnect() instantPPConn = nil end
+	notify("InstantPP", "Disabled")
+end)
+
+local ppConn, disabledPPs = nil, {}
+addCmd("disableproximityprompts", {"disableproximityprompts", "disablepp"}, "Disable all ProximityPrompts", function()
+	if ppConn then ppConn:Disconnect() end
+	table.clear(disabledPPs)
+	for _, inst in workspace:GetDescendants() do
+		if inst:IsA("ProximityPrompt") and inst.Enabled then
+			inst.Enabled = false
+			disabledPPs[inst] = true
+		end
+	end
+	ppConn = workspace.DescendantAdded:Connect(function(inst)
+		if inst:IsA("ProximityPrompt") and inst.Enabled then
+			inst.Enabled = false
+			disabledPPs[inst] = true
+		end
+	end)
+	notify("ProximityPrompts", "Disabled")
+end)
+
+addCmd("enableproximityprompts", {"enableproximityprompts", "enablepp"}, "Re-enable ProximityPrompts", function()
+	if ppConn then ppConn:Disconnect() ppConn = nil end
+	for inst in disabledPPs do if inst.Parent then inst.Enabled = true end end
+	table.clear(disabledPPs)
+	notify("ProximityPrompts", "Enabled")
+end)
+
+addCmd("fireproximityprompts", {"fireproximityprompts", "firepp"}, "Fire all ProximityPrompts", function(args)
+	local fpp = fireproximityprompt
+	if not fpp then notify("Incompatible", "Missing fireproximityprompt") return end
+	local name = args[1] and args[1]:lower()
+	for _, inst in workspace:GetDescendants() do
+		if inst:IsA("ProximityPrompt") then
+			if not name or inst.Name:lower() == name or inst.Parent.Name:lower() == name then
+				pcall(fpp, inst)
+			end
+		end
+	end
+	notify("FirePP", name and ("Fired: " .. name) or "All fired")
+end)
+
+addCmd("fireclickdetectors", {"fireclickdetectors", "firecd"}, "Fire all ClickDetectors", function(args)
+	local fcd = fireclickdetector
+	if not fcd then notify("Incompatible", "Missing fireclickdetector") return end
+	local name = args[1] and args[1]:lower()
+	for _, inst in workspace:GetDescendants() do
+		if inst:IsA("ClickDetector") then
+			if not name or inst.Name:lower() == name or inst.Parent.Name:lower() == name then
+				pcall(fcd, inst)
+			end
+		end
+	end
+	notify("FireCD", name and ("Fired: " .. name) or "All fired")
+end)
+
+addCmd("firetouchinterests", {"firetouchinterests", "fireti"}, "Fire all TouchTransmitters", function(args)
+	local fti = firetouchinterest
+	if not fti then notify("Incompatible", "Missing firetouchinterest") return end
+	local root = getRoot(LocalPlayer.Character)
+	if not root then notify("FireTI", "No character root") return end
+	local name = args[1] and args[1]:lower()
+	for _, v in workspace:GetDescendants() do
+		if v:IsA("TouchTransmitter") then
+			if not name or v.Name:lower() == name or v.Parent.Name:lower() == name then
+				local part = v:FindFirstAncestorWhichIsA("BasePart")
+				if part then
+					pcall(function()
+						fti(part, root, 0)
+						fti(part, root, 1)
+					end)
+				end
+			end
+		end
+	end
+	notify("FireTI", "Done")
+end)
+
+local hiddenGuis = {}
+addCmd("hideguis", {"hideguis"}, "Hide game GUIs", function()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	local count = 0
+	for _, g in pg and pg:GetChildren() or {} do
+		if g:IsA("ScreenGui") and g.Enabled then
+			g.Enabled = false
+			hiddenGuis[#hiddenGuis + 1] = g
+			count += 1
+		end
+	end
+	notify("GUIs", "Hid " .. count)
+end)
+
+addCmd("showguis", {"showguis"}, "Show game GUIs again", function()
+	for _, g in hiddenGuis do if g.Parent then g.Enabled = true end end
+	hiddenGuis = {}
+	notify("GUIs", "Shown")
+end)
+
+addCmd("hidepegasus", {"hidepegasus"}, "Hide the Pegasus UI", function()
+	Holder:TweenPosition(UDim2.new(1, 10, 1, -TH), "Out", "Quart", 0.3, true)
+	notify("Pegasus", "Hidden - run showpegasus to restore")
+end)
+
+addCmd("showpegasus", {"showpegasus"}, "Show the Pegasus UI", function()
+	Holder:TweenPosition(UDim2.new(1, -W - GAP, 1, -TH), "Out", "Quart", 0.3, true)
+end)
+
+addCmd("exitpegasus", {"exitpegasus", "unloadpegasus"}, "Unload Pegasus entirely", function()
+	if env.PEGASUS_UNLOAD then pcall(env.PEGASUS_UNLOAD) end
+end)
+
+local ROW_H = touchOnly() and 28 or 20
+
+local Panel = make("ScrollingFrame", {
+	Name = randomString(), Parent = ScaledHolder, BackgroundColor3 = CONFIG.Shade2,
+	AnchorPoint = Vector2.new(0, 1), Size = UDim2.fromOffset(W, 0),
+	Position = Holder.Position, CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3,
+	ScrollBarImageColor3 = CONFIG.Accent,
+})
+outline(Panel)
+local panelLayout = make("UIListLayout", {
+	Parent = Panel, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4),
+	HorizontalAlignment = Enum.HorizontalAlignment.Center,
+})
+make("UIPadding", { Parent = Panel, PaddingBottom = UDim.new(0, 5) })
+
+local function resizePanel()
+	local maxHeight = math.max(PARENT.AbsoluteSize.Y - H - 10, 60)
+	Panel.Size = UDim2.fromOffset(W, math.min(panelLayout.AbsoluteContentSize.Y + 5, maxHeight))
+end
+track(panelLayout:GetPropertyChangedSignal("AbsoluteContentSize"), resizePanel)
+track(PARENT:GetPropertyChangedSignal("AbsoluteSize"), resizePanel)
+
+local panelOrder = 0
+local function nextOrder()
+	panelOrder += 1
+	return panelOrder
+end
+
+local function addTitle(text)
+	make("TextLabel", textProps({
+		Parent = Panel, BackgroundColor3 = CONFIG.Shade1, LayoutOrder = nextOrder(),
+		Size = UDim2.new(1, 0, 0, 20), FontFace = MONOBold, TextSize = 13, Text = text,
+	}))
+end
+
+local function addToggle(text, onChange)
+	local row = make("TextLabel", textProps({
+		Parent = Panel, BackgroundTransparency = 1, LayoutOrder = nextOrder(),
+		Size = UDim2.new(1, -10, 0, ROW_H), TextSize = 13, Text = text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}))
+	local box = make("Frame", {
+		Parent = row, BackgroundColor3 = CONFIG.Shade3,
+		Position = UDim2.new(1, -ROW_H, 0, 0), Size = UDim2.fromOffset(ROW_H, ROW_H),
+	})
+	local fill = make("TextButton", {
+		Parent = box, BackgroundColor3 = CONFIG.Accent, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(2, 2), Size = UDim2.fromOffset(ROW_H - 4, ROW_H - 4), Text = "",
+	})
+	local toggle = { state = false }
+	function toggle.set(value)
+		toggle.state = value
+		fill.BackgroundTransparency = value and 0 or 1
+	end
+	track(fill.MouseButton1Click, function()
+		toggle.set(not toggle.state)
+		if onChange then onChange(toggle.state) end
+	end)
+	return toggle
+end
+
+local function addButtonRow(labels, callbacks)
+	local row = make("Frame", {
+		Parent = Panel, BackgroundTransparency = 1, LayoutOrder = nextOrder(),
+		Size = UDim2.new(1, -10, 0, ROW_H),
+	})
+	make("UIListLayout", {
+		Parent = row, FillDirection = Enum.FillDirection.Horizontal,
+		SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4),
+	})
+	local count = #labels
+	for index, label in labels do
+		local button = make("TextButton", textProps({
+			Parent = row, BackgroundColor3 = CONFIG.Shade3, LayoutOrder = index,
+			Size = UDim2.new(1 / count, -4 * (count - 1) / count, 1, 0),
+			TextSize = 13, Text = label, TextTruncate = Enum.TextTruncate.AtEnd,
+		}))
+		local callback = callbacks and callbacks[index]
+		if callback then track(button.MouseButton1Click, callback) end
+	end
+end
+
+addTitle("Auto Target")
+local autoShoot, bodyguard
+autoShoot = addToggle("Auto Shoot", function(on)
+	if on then bodyguard.set(false) end
+end)
+bodyguard = addToggle("Bodyguard", function(on)
+	if on then autoShoot.set(false) end
+end)
+
+local selectedPlayers = {}
+local playerButtons = {}
+local ignoreFriends = false
+
+local DropdownButton = make("TextButton", textProps({
+	Parent = Panel, BackgroundColor3 = CONFIG.Shade3, LayoutOrder = nextOrder(),
+	Size = UDim2.new(1, -10, 0, ROW_H), TextSize = 13, Text = "Players: 0 selected",
+}))
+
+local DropdownList = make("ScrollingFrame", {
+	Parent = Panel, BackgroundColor3 = CONFIG.Shade1, LayoutOrder = nextOrder(),
+	Size = UDim2.new(1, -10, 0, 100), CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3,
+	ScrollBarImageColor3 = CONFIG.Accent, Visible = false,
+})
+make("UIListLayout", { Parent = DropdownList, SortOrder = Enum.SortOrder.Name })
+
+local function refreshDropdown()
+	local count = 0
+	for player, button in playerButtons do
+		local selected = selectedPlayers[player] == true
+		button.TextColor3 = selected and CONFIG.Accent or CONFIG.TextColor
+		if selected then count += 1 end
+	end
+	DropdownButton.Text = "Players: " .. count .. " selected"
+end
+
+local function addPlayerButton(player)
+	if player == LocalPlayer or playerButtons[player] then return end
+	local button = make("TextButton", textProps({
+		Name = player.Name, Parent = DropdownList, BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, ROW_H), TextSize = 13, Text = player.DisplayName,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+	}))
+	make("UIPadding", { Parent = button, PaddingLeft = UDim.new(0, 4) })
+	playerButtons[player] = button
+	track(button.MouseButton1Click, function()
+		selectedPlayers[player] = not selectedPlayers[player] or nil
+		refreshDropdown()
+	end)
+	refreshDropdown()
+end
+
+local function removePlayerButton(player)
+	local button = playerButtons[player]
+	if not button then return end
+	button:Destroy()
+	playerButtons[player] = nil
+	selectedPlayers[player] = nil
+	refreshDropdown()
+end
+
+for _, player in Players:GetPlayers() do addPlayerButton(player) end
+track(Players.PlayerAdded, addPlayerButton)
+track(Players.PlayerRemoving, removePlayerButton)
+
+track(DropdownButton.MouseButton1Click, function()
+	DropdownList.Visible = not DropdownList.Visible
+end)
+
+addButtonRow({ "Select All", "Clear All" }, {
+	function()
+		local candidates = {}
+		for player in playerButtons do candidates[#candidates + 1] = player end
+		for _, player in candidates do
+			if playerButtons[player] and not (ignoreFriends and isFriendOf(player)) then
+				selectedPlayers[player] = true
+			end
+		end
+		refreshDropdown()
+	end,
+	function()
+		table.clear(selectedPlayers)
+		refreshDropdown()
+	end,
+})
+
+local IgnoreFriendsButton = make("TextButton", textProps({
+	Parent = Panel, BackgroundColor3 = CONFIG.Shade3, LayoutOrder = nextOrder(),
+	Size = UDim2.new(0.5, 0, 0, ROW_H - 4), TextSize = 11, Text = "Ignore Friends",
+}))
+track(IgnoreFriendsButton.MouseButton1Click, function()
+	ignoreFriends = not ignoreFriends
+	IgnoreFriendsButton.TextColor3 = ignoreFriends and CONFIG.Accent or CONFIG.TextColor
+end)
+
+addTitle("Desync")
+addToggle("Desync")
+
+addTitle("Teleport")
+addButtonRow({ "Heal", "Tower", "Desert" })
+addButtonRow({ "AR spawn", "Shrek's house" })
+
+track(Holder:GetPropertyChangedSignal("Position"), function()
+	Panel.Position = Holder.Position
+	Panel.Visible = not (touchOnly() and touchFocused)
+end)
+resizePanel()
+
+filterList("")
+
+track(Cmdbar.Focused, function()
+	touchFocused = true
+	if settingsOpen then setSettings(false) end
+	filterList(Cmdbar.Text)
+	expand()
+end)
+
+track(Cmdbar:GetPropertyChangedSignal("Text"), function()
+	if Cmdbar.Text:find("\t") then
+		Cmdbar.Text = Cmdbar.Text:gsub("\t", "")
+		return
+	end
+	local count, hasArgs = filterList(Cmdbar.Text)
+	if Cmdbar:IsFocused() then
+		if count == 0 or hasArgs then peek() else expand() end
+	end
+end)
+
+track(Cmdbar.FocusLost, function(enter)
+	touchFocused = false
+	Ghost.Text = ""
+	if enter then
+		local text = Cmdbar.Text
+		Cmdbar.Text = ""
+		collapse()
+		execCmd(text, true)
+	elseif touchOnly() then
+		if windowState == "collapsed" then collapse() else expand() end
+	elseif not hovering then
+		collapse()
+	end
+end)
+
+local SHIFTED = {
+	["!"] = "1", ["@"] = "2", ["#"] = "3", ["$"] = "4", ["%"] = "5",
+	["^"] = "6", ["&"] = "7", ["*"] = "8", ["("] = "9", [")"] = "0",
+	["_"] = "-", ["+"] = "=", ["~"] = "`", ["{"] = "[", ["}"] = "]",
+	["|"] = "\\", [":"] = ";", ['"'] = "'", ["<"] = ",", [">"] = ".", ["?"] = "/",
+}
+
+local function isPrefixKey(code)
+	if code == Enum.KeyCode.Unknown then return false end
+	local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+		or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+	local base = SHIFTED[prefix]
+	if base then return shift and code.Value == string.byte(base) end
+	if prefix:match("%u") then return shift and code.Value == string.byte(prefix:lower()) end
+	return not shift and (code.Value == string.byte(prefix) or UserInputService:GetStringForKeyCode(code) == prefix)
+end
+
+track(UserInputService.InputBegan, function(input, processed)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+	if input.KeyCode == Enum.KeyCode.Tab and Cmdbar:IsFocused() then
+		if suggestion then task.defer(autoComplete, suggestion) end
+		return
+	end
+	if processed or UserInputService:GetFocusedTextBox() then return end
+	if isPrefixKey(input.KeyCode) then
+		RunService.RenderStepped:Wait()
+		Cmdbar.Text = ""
+		Cmdbar:CaptureFocus()
+		RunService.RenderStepped:Wait()
+		if Cmdbar.Text == prefix then Cmdbar.Text = "" end
+	end
+end)
+
+local function onChat(message)
+	if message:sub(1, #prefix) == prefix and message:sub(#prefix + 1):match("^%w") then
+		task.defer(execCmd, message:sub(#prefix + 1))
+	end
+end
+
+if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+	track(TextChatService.SendingMessage, function(msg) onChat(msg.Text) end)
+else
+	track(LocalPlayer.Chatted, onChat)
+end
+
+track(SettingsButton.MouseButton1Click, function()
+	setSettings(not settingsOpen)
+	expand()
+end)
+
+track(StayOpenToggle.MouseButton1Click, function()
+	stayOpen = not stayOpen
+	StayOpenToggle.BackgroundTransparency = stayOpen and 0 or 1
+	expand()
+end)
+
+track(PrefixBox.FocusLost, function()
+	local new = trim(PrefixBox.Text)
+	if #new == 1 and new:match("%S") and new ~= "/" and new ~= "\\" then
+		prefix = new
+		Cmdbar.PlaceholderText = "Command Bar (" .. prefix .. ")"
+		notify("Prefix", "Prefix set to " .. prefix)
+	elseif new ~= "" then
+		notify("Prefix", "Use a single character other than / or \\")
+	end
+	PrefixBox.Text = prefix
+	if not hovering and not touchOnly() then collapse() end
+end)
+
+local dragStartX, holderStartX = 0, 0
+
+local function toggleFromTap()
+	if windowState == "collapsed" then
+		expand()
+		task.defer(function() Cmdbar:CaptureFocus() end)
+	else
+		Cmdbar:ReleaseFocus()
+		collapse()
+	end
+end
+
+track(Title.InputBegan, function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging     = true
+		dragStartX   = input.Position.X
+		holderStartX = Holder.Position.X.Offset
+	end
+end)
+
+track(UserInputService.InputChanged, function(input)
+	if not dragging then return end
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+	local maxX = -W - 1
+	local minX = math.min(-PARENT.AbsoluteSize.X + 1, maxX)
+	local x    = math.clamp(holderStartX + input.Position.X - dragStartX, minX, maxX)
+	Holder.Position = UDim2.new(1, x, Holder.Position.Y.Scale, Holder.Position.Y.Offset)
+	Notification.Position = UDim2.new(1, notificationX(), 1, notifyShown and -106 or 20)
+end)
+
+track(UserInputService.InputEnded, function(input)
+	local isTouch = input.UserInputType == Enum.UserInputType.Touch
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or isTouch then
+		local wasDragging = dragging
+		dragging = false
+		if wasDragging and isTouch and math.abs(input.Position.X - dragStartX) < CONFIG.TapSlopPixels then
+			toggleFromTap()
+		end
+	end
+end)
+
+track(Holder.MouseEnter, function()
+	if touchOnly() then return end
+	hovering = true
+	expand()
+end)
+
+track(Holder.MouseLeave, function()
+	if touchOnly() then return end
+	hovering = false
+	task.wait(0.15)
+	if hovering or dragging or Cmdbar:IsFocused() or PrefixBox:IsFocused() then return end
+	collapse()
+end)
+
+env.PEGASUS_UNLOAD = function()
+	for _, c in connections do c:Disconnect() end
+	stopFly()
+	stopView()
+	stopCling()
+	if noclipConn     then noclipConn:Disconnect()     end
+	if infJump        then infJump:Disconnect()        end
+	if instantPPConn  then instantPPConn:Disconnect()  end
+	if ppConn         then ppConn:Disconnect()         end
+	if autoRejoinConn then autoRejoinConn:Disconnect() end
+	stopUnlockCam()
+	espStop()
+	for p in hlTargets do removeHighlight(p) end
+	restoreFullbright()
+	restoreFog()
+	xrayRestore()
+	removeNightVision()
+	PARENT:Destroy()
+	env.PEGASUS_UNLOAD = nil
+end
+
+local Intro = make("Frame", {
+	Parent = Holder, BackgroundColor3 = CONFIG.Shade1,
+	Size = UDim2.fromOffset(W, H), ZIndex = 20,
+})
+
+local logoSize = math.min(W, H) * 0.75
+local Logo = make("ImageLabel", {
+	Parent = Intro, BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(logoSize * 0.3, logoSize * 0.3),
+	ImageTransparency = 1, Image = CONFIG.LogoDecal,
+})
+
+TweenService:Create(Logo, TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+	Size = UDim2.fromOffset(logoSize, logoSize), ImageTransparency = 0,
+}):Play()
+task.wait(0.6)
+TweenService:Create(Logo, TweenInfo.new(0.3), { ImageTransparency = 1 }):Play()
+TweenService:Create(Intro, TweenInfo.new(0.3), { BackgroundTransparency = 1 }):Play()
+task.wait(0.3)
+Intro:Destroy()
+
+if PARENT.Parent then
+	collapse()
+	notify("Pegasus", touchOnly() and "Loaded. Tap the title bar to open the command bar."
+		or ("Loaded. Press " .. prefix .. " to open the command bar."))
+end
+
+local queueOnTeleport = queue_on_teleport or queueteleport or (syn and syn.queue_on_teleport)
+
+if queueOnTeleport then
+	track(LocalPlayer.OnTeleport, function()
+		queueOnTeleport("loadstring(game:HttpGet('https://raw.githubusercontent.com/FSOCIETYOS/pegasus/refs/heads/main/source'))()")
+	end)
+end
