@@ -1972,6 +1972,6 @@ local queueOnTeleport = queue_on_teleport or queueteleport or (syn and syn.queue
 
 if queueOnTeleport then
 	track(LocalPlayer.OnTeleport, function()
-		queueOnTeleport("loadstring(game:HttpGet('https://raw.githubusercontent.com/FSOCIETYOS/pegasus/refs/heads/main/source'))()")
+		queueOnTeleport("loadstring(game:HttpGet('https://raw.githubusercontent.com/fsoperses/playground-reimagined/refs/heads/main/source'))()")
 	end)
 end
