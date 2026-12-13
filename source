@@ -1187,19 +1187,21 @@ local function setupBloodyPlayground()
 		end
 	end
 
-	Lighting:ClearAllChildren()
-	make("Atmosphere", {
-		Parent = Lighting, Density = 0.35, Offset = 0.2,
+	local function applyEffect(className, props)
+		local effect = Lighting:FindFirstChildOfClass(className) or make(className, { Parent = Lighting })
+		for key, value in props do effect[key] = value end
+	end
+	applyEffect("Atmosphere", {
+		Density = 0.35, Offset = 0.2,
 		Color = Color3.fromRGB(199, 170, 140),
 		Decay = Color3.fromRGB(80, 60, 50),
 		Glare = 0.1, Haze = 4,
 	})
-	make("DepthOfFieldEffect", {
-		Parent = Lighting, FarIntensity = 0.1, FocusDistance = 0,
+	applyEffect("DepthOfFieldEffect", {
+		FarIntensity = 0.1, FocusDistance = 0,
 		InFocusRadius = 65, NearIntensity = 0.75,
 	})
-	make("BloomEffect", { Parent = Lighting, Intensity = 0.4, Size = 24, Threshold = 0.95 })
-	make("SunRaysEffect", { Parent = Lighting, Intensity = 0.08, Spread = 0.5 })
+	applyEffect("SunRaysEffect", { Intensity = 0.08, Spread = 0.5 })
 	Lighting.Ambient = Color3.fromRGB(90, 80, 75)
 	Lighting.OutdoorAmbient = Color3.fromRGB(152, 78, 66)
 	Lighting.Brightness = 2.2
