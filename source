@@ -64,7 +64,6 @@ local saved = {
 	autoHeal      = true,
 	christmas     = true,
 	panel         = true,
-	ignoreFriends = false,
 	whitelist     = {},
 	commands      = {},
 }
@@ -846,7 +845,37 @@ local GameConfig = {
 		{ name = "Shrek's house", key = Enum.KeyCode.Five,  position = Vector3.new(431, 2418, 349) },
 		{ name = "Void",          key = Enum.KeyCode.Zero,  position = Vector3.new(1e9, 1e9, 1e9) },
 	},
-	Christmas = {
+	
+	VR = {
+		FxRemoteName      = "Fx",
+		SwingRemoteName   = "Swing",
+		MeleePath         = { "Weapons", "Melee" },
+		MeleeTools        = { "Combat", "Uber Combat" },
+		ToggleKey         = Enum.KeyCode.RightBracket,
+		GrabKey           = Enum.KeyCode.E,
+		PunchInput        = Enum.UserInputType.MouseButton1,
+		SendInterval      = 0.016,
+		MaxReach          = 5.8,
+		GuardRight        = CFrame.new(0.9, 0.3, -1.2),
+		GuardLeft         = CFrame.new(-0.9, 0.3, -1.2),
+		PunchReach        = 4.5,
+		WindupRatio       = 0.25,
+		WindupTime        = 0.02,
+		StrikeTime        = 0.05,
+		HoldTime          = 0.02,
+		RecoverTime       = 0.1,
+		PunchArc          = 0.35,
+		PunchRoll         = math.rad(70),
+		SwayAmplitude     = 0.04,
+		SwaySpeed         = 2.2,
+		PunchCooldown     = 0.1,
+		GrabCooldown      = 0.3,
+		PunchVectorLength = 5.7,
+		HitboxWindow      = 2.25,
+		BlockedAttributes = { "Ragdoll", "Stunned", "DEATH_ANIMATION" },
+	},
+    
+    Christmas = {
 		SnowPositions = {
 			Vector3.new(581.643, 2377.328, 482.911),
 			Vector3.new(684.491, 2383.383, 383.301),
@@ -877,6 +906,276 @@ local GameConfig = {
 		["noob"]            = { hat = HAT_ID },
 	},
 }
+
+local function setupVrArms(remotes, modules)
+	local vrConfig = GameConfig.VR
+	local fxRemote = remotes:FindFirstChild(vrConfig.FxRemoteName)
+	local swingRemote = remotes:FindFirstChild(vrConfig.SwingRemoteName)
+	local meleeFolder = modules
+	for _, name in vrConfig.MeleePath do
+		meleeFolder = meleeFolder and meleeFolder:FindFirstChild(name)
+	end
+	if not (fxRemote and fxRemote:IsA("RemoteEvent") and meleeFolder) then return nil end
+	if swingRemote and not swingRemote:IsA("RemoteEvent") then swingRemote = nil end
+
+	local ARM_FORWARD = CFrame.Angles(math.rad(90), 0, 0)
+	local JOINT_NAMES = { Right = "Right Shoulder", Left = "Left Shoulder", Neck = "Neck" }
+	local POSE_ATTRIBUTES = { Right = "VR_RIGHT_ARM_CFRAME", Left = "VR_LEFT_ARM_CFRAME", Neck = "VR_HEAD_CFRAME" }
+	local HAND_SIDE = { Right = 1, Left = -1 }
+	local SWAY_PHASE = { Right = 0, Left = math.pi }
+
+	local state = {
+		enabled = false,
+		joints = {},
+		originalC1 = {},
+		manualTools = {},
+		punches = {},
+		nextHand = "Right",
+		lastSend = 0,
+		lastPunch = 0,
+		lastGrab = 0,
+		initSent = false,
+		bindToken = 0,
+	}
+	local hitboxModules = {}
+
+	local function clampToReach(position, origin, maxReach)
+		local delta = position - origin
+		if delta.Magnitude <= maxReach then return position end
+		return origin + delta.Unit * maxReach
+	end
+
+	local function lerp(a, b, t)
+		return a + (b - a) * t
+	end
+
+	local function easeOutCubic(t)
+		return 1 - (1 - t) ^ 3
+	end
+
+	local function easeInOutSine(t)
+		return -(math.cos(math.pi * t) - 1) / 2
+	end
+
+	local function punchExtension(elapsed)
+		local windupEnd = vrConfig.WindupTime
+		local strikeEnd = windupEnd + vrConfig.StrikeTime
+		local holdEnd = strikeEnd + vrConfig.HoldTime
+		if elapsed < 0 or elapsed >= holdEnd + vrConfig.RecoverTime then return 0 end
+		if elapsed < windupEnd then
+			return -vrConfig.WindupRatio * easeInOutSine(elapsed / windupEnd)
+		elseif elapsed < strikeEnd then
+			return lerp(-vrConfig.WindupRatio, 1, easeOutCubic((elapsed - windupEnd) / vrConfig.StrikeTime))
+		elseif elapsed < holdEnd then
+			return 1
+		end
+		return 1 - easeInOutSine((elapsed - holdEnd) / vrConfig.RecoverTime)
+	end
+
+	local function isBlocked()
+		if state.humanoid.Health <= 0 then return true end
+		for _, name in vrConfig.BlockedAttributes do
+			if state.character:GetAttribute(name) then return true end
+		end
+		return false
+	end
+
+	local function getHitbox(toolName)
+		local cached = hitboxModules[toolName]
+		if cached == nil then
+			local meleeModule = meleeFolder:FindFirstChild(toolName)
+			local hitboxScript = meleeModule and meleeModule:FindFirstChild("Hitbox")
+			local ok, loaded = false, nil
+			if hitboxScript and hitboxScript:IsA("ModuleScript") then
+				ok, loaded = pcall(require, hitboxScript)
+			end
+			cached = ok and type(loaded) == "table" and type(loaded.start) == "function" and loaded or false
+			hitboxModules[toolName] = cached
+		end
+		return cached or nil
+	end
+
+	local function holdTool(tool)
+		if tool:IsA("Tool") and table.find(vrConfig.MeleeTools, tool.Name) and state.manualTools[tool] == nil then
+			state.manualTools[tool] = tool.ManualActivationOnly
+			tool.ManualActivationOnly = true
+		end
+	end
+
+	local function releaseTools()
+		for tool, previous in state.manualTools do
+			if tool.Parent then tool.ManualActivationOnly = previous end
+		end
+		table.clear(state.manualTools)
+	end
+
+	local function restoreJoints()
+		for key, joint in state.joints do
+			joint.C1 = state.originalC1[key]
+		end
+	end
+
+	local function jointRestCFrame(key)
+		local joint = state.joints[key]
+		return state.torso.CFrame * joint.C0 * joint.Transform * state.originalC1[key]:Inverse()
+	end
+
+	local function handCFrame(key, guard)
+		local aim = workspace.CurrentCamera.CFrame.LookVector
+		local extension = punchExtension(os.clock() - (state.punches[key] or -math.huge))
+		local forward = math.max(extension, 0)
+		local side = HAND_SIDE[key]
+		local sway = Vector3.new(0, math.sin(os.clock() * vrConfig.SwaySpeed + SWAY_PHASE[key]) * vrConfig.SwayAmplitude, 0)
+		local shoulder = (state.torso.CFrame * state.joints[key].C0).Position
+		local base = (state.root.CFrame * guard).Position + sway
+		local arc = state.root.CFrame.RightVector * (-side * vrConfig.PunchArc * forward)
+		local position = clampToReach(base + aim * (vrConfig.PunchReach * extension) + arc, shoulder, vrConfig.MaxReach)
+		local roll = CFrame.Angles(0, 0, side * vrConfig.PunchRoll * forward)
+		return CFrame.lookAt(position, position + aim) * roll * ARM_FORWARD
+	end
+
+	local function buildPoses(useRest)
+		return {
+			VR_ROOTPART_CFRAME = state.root.CFrame,
+			VR_HEAD_CFRAME = jointRestCFrame("Neck"),
+			VR_RIGHT_ARM_CFRAME = useRest and jointRestCFrame("Right") or handCFrame("Right", vrConfig.GuardRight),
+			VR_LEFT_ARM_CFRAME = useRest and jointRestCFrame("Left") or handCFrame("Left", vrConfig.GuardLeft),
+		}
+	end
+
+	local function startPunch()
+		local now = os.clock()
+		if now - state.lastPunch < vrConfig.PunchCooldown or isBlocked() then return end
+		local tool = state.character:FindFirstChildOfClass("Tool")
+		if not (tool and table.find(vrConfig.MeleeTools, tool.Name)) then return end
+		local hitbox = getHitbox(tool.Name)
+		if not hitbox then return end
+		state.lastPunch = now
+		local key = state.nextHand
+		state.nextHand = key == "Right" and "Left" or "Right"
+		state.punches[key] = now
+		local vector = workspace.CurrentCamera.CFrame.LookVector * vrConfig.PunchVectorLength
+		pcall(hitbox.start, hitbox, state.character, tool, key == "Left", key == "Right", vrConfig.HitboxWindow, true, vector, "Center")
+	end
+
+	local function onRender()
+		if not state.character.Parent then return end
+		if isBlocked() then
+			restoreJoints()
+			return
+		end
+		local poses = buildPoses(false)
+		for name, value in poses do
+			state.character:SetAttribute(name, value)
+		end
+		for key, attribute in POSE_ATTRIBUTES do
+			local joint = state.joints[key]
+			if joint.Parent then
+				joint.C1 = (state.torso.CFrame * joint.C0 * joint.Transform):ToObjectSpace(poses[attribute]):Inverse()
+			end
+		end
+		local now = os.clock()
+		if now - state.lastSend < vrConfig.SendInterval then return end
+		state.lastSend = now
+		fxRemote:FireServer("VR_UPDATE", poses)
+	end
+
+	local function startPosing()
+		if state.renderConnection or not state.character then return end
+		if not state.initSent then
+			state.initSent = true
+			fxRemote:FireServer("VR_INIT")
+		end
+		for _, child in state.character:GetChildren() do
+			holdTool(child)
+		end
+		state.toolConnection = state.character.ChildAdded:Connect(holdTool)
+		state.lastSend = 0
+		state.renderConnection = RunService.RenderStepped:Connect(onRender)
+	end
+
+	local function stopPosing()
+		if not state.renderConnection then return end
+		state.renderConnection:Disconnect()
+		state.renderConnection = nil
+		state.toolConnection:Disconnect()
+		state.toolConnection = nil
+		releaseTools()
+		local character = state.character
+		if not (character and character.Parent) then return end
+		restoreJoints()
+		local rest = buildPoses(true)
+		fxRemote:FireServer("VR_UPDATE", rest)
+		task.delay(vrConfig.SendInterval * 2, function()
+			if character.Parent then fxRemote:FireServer("VR_UPDATE", rest) end
+		end)
+		character:SetAttribute("VR_ROOTPART_CFRAME", CFrame.new())
+	end
+
+	local function unbindCharacter()
+		state.bindToken += 1
+		stopPosing()
+		state.character = nil
+		state.initSent = false
+		table.clear(state.joints)
+		table.clear(state.originalC1)
+		table.clear(state.punches)
+	end
+
+	local function bindCharacter(character)
+		unbindCharacter()
+		local token = state.bindToken
+		local torso = character:WaitForChild("Torso", 10)
+		local root = character:WaitForChild("HumanoidRootPart", 10)
+		local humanoid = character:WaitForChild("Humanoid", 10)
+		if token ~= state.bindToken or character ~= LocalPlayer.Character then return end
+		if not (torso and root and humanoid) then return end
+		for key, jointName in JOINT_NAMES do
+			local joint = torso:FindFirstChild(jointName)
+			if not (joint and joint:IsA("Motor6D")) then return end
+			state.joints[key] = joint
+			state.originalC1[key] = joint.C1
+		end
+		state.character, state.torso, state.root, state.humanoid = character, torso, root, humanoid
+		if state.enabled then startPosing() end
+	end
+
+	local function toggle()
+		state.enabled = not state.enabled
+		if state.enabled then startPosing() else stopPosing() end
+		notify("VR Arms", state.enabled and "Enabled" or "Disabled")
+	end
+
+	local function cleanup()
+		state.enabled = false
+		unbindCharacter()
+	end
+
+	track(LocalPlayer.CharacterAdded, function(character)
+		task.spawn(bindCharacter, character)
+	end)
+	track(LocalPlayer.CharacterRemoving, function(character)
+		if character == state.character then unbindCharacter() end
+	end)
+	track(UserInputService.InputBegan, function(input, processed)
+		if processed then return end
+		if input.KeyCode == vrConfig.ToggleKey then
+			toggle()
+		elseif input.UserInputType == vrConfig.PunchInput then
+			if state.renderConnection then startPunch() end
+		elseif swingRemote and state.renderConnection and input.KeyCode == vrConfig.GrabKey then
+			local now = os.clock()
+			if now - state.lastGrab >= vrConfig.GrabCooldown then
+				state.lastGrab = now
+				swingRemote:FireServer("Grabmove", "RIGHT_ARM")
+			end
+		end
+	end)
+
+	if LocalPlayer.Character then task.spawn(bindCharacter, LocalPlayer.Character) end
+
+	return { toggle = toggle, cleanup = cleanup }
+end
 
 local gameCleanup
 
@@ -1286,101 +1585,7 @@ local function setupBloodyPlayground()
 		if tool then FireRemote:FireServer(tool, "Detonate") end
 	end
 
-	addTitle("Auto Target")
-	local autoShoot, bodyguard
-	autoShoot = addToggle("Auto Shoot", function(on)
-		if on then bodyguard.set(false) end
-	end)
-	bodyguard = addToggle("Bodyguard", function(on)
-		if on then autoShoot.set(false) end
-	end)
-
-	local selectedPlayers = {}
-	local playerButtons = {}
-	local ignoreFriends = saved.ignoreFriends
-
-	local DropdownButton = make("TextButton", textProps({
-		Parent = Panel, BackgroundColor3 = CONFIG.FieldColor, LayoutOrder = nextOrder(),
-		Size = UDim2.new(1, -10, 0, ROW_H), TextSize = 13, Text = "Players: 0 selected",
-	}))
-
-	local DropdownList = make("ScrollingFrame", {
-		Parent = Panel, BackgroundColor3 = CONFIG.Background, LayoutOrder = nextOrder(),
-		Size = UDim2.new(1, -10, 0, 100), CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3,
-		ScrollBarImageColor3 = CONFIG.Accent, Visible = false,
-	})
-	make("UIListLayout", { Parent = DropdownList, SortOrder = Enum.SortOrder.Name })
-
-	local function refreshDropdown()
-		local count = 0
-		for player, button in playerButtons do
-			local selected = selectedPlayers[player] == true
-			button.TextColor3 = selected and CONFIG.Accent or CONFIG.TextColor
-			if selected then count += 1 end
-		end
-		DropdownButton.Text = "Players: " .. count .. " selected"
-	end
-
-	local function addPlayerButton(player)
-		if player == LocalPlayer or playerButtons[player] then return end
-		local button = make("TextButton", textProps({
-			Name = player.Name, Parent = DropdownList, BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 0, ROW_H), TextSize = 13, Text = player.DisplayName,
-			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-		}))
-		make("UIPadding", { Parent = button, PaddingLeft = UDim.new(0, 4) })
-		playerButtons[player] = button
-		track(button.MouseButton1Click, function()
-			selectedPlayers[player] = not selectedPlayers[player] or nil
-			refreshDropdown()
-		end)
-		refreshDropdown()
-	end
-
-	local function removePlayerButton(player)
-		local button = playerButtons[player]
-		if not button then return end
-		button:Destroy()
-		playerButtons[player] = nil
-		selectedPlayers[player] = nil
-		refreshDropdown()
-	end
-
-	for _, player in Players:GetPlayers() do addPlayerButton(player) end
-	track(Players.PlayerAdded, addPlayerButton)
-	track(Players.PlayerRemoving, removePlayerButton)
-
-	track(DropdownButton.MouseButton1Click, function()
-		DropdownList.Visible = not DropdownList.Visible
-	end)
-
-	addButtonRow({ "Select All", "Clear All" }, {
-		function()
-			for _, player in Players:GetPlayers() do
-				if playerButtons[player] and not (ignoreFriends and isFriendOf(player)) then
-					selectedPlayers[player] = true
-				end
-			end
-			refreshDropdown()
-		end,
-		function()
-			table.clear(selectedPlayers)
-			refreshDropdown()
-		end,
-	})
-
-	local IgnoreFriendsButton = make("TextButton", textProps({
-		Parent = Panel, BackgroundColor3 = CONFIG.FieldColor, LayoutOrder = nextOrder(),
-		Size = UDim2.new(0.5, 0, 0, ROW_H - 4), TextSize = 11, Text = "Ignore Friends",
-		TextColor3 = ignoreFriends and CONFIG.Accent or CONFIG.TextColor,
-	}))
-	track(IgnoreFriendsButton.MouseButton1Click, function()
-		ignoreFriends = not ignoreFriends
-		saved.ignoreFriends = ignoreFriends
-		save()
-		IgnoreFriendsButton.TextColor3 = ignoreFriends and CONFIG.Accent or CONFIG.TextColor
-	end)
+	local vrArms = setupVrArms(Remotes, Modules)
 
 	addTitle("Desync")
 	desyncToggle = addToggle("Desync", setDesync)
@@ -1663,7 +1868,11 @@ local function setupBloodyPlayground()
 	end)
 
 	addCommand({ "vrarms" }, nil, function()
-		notify("VR Arms", "Script not added yet")
+		if not vrArms then
+			notify("VR Arms", "Unavailable - game data not found")
+			return
+		end
+		vrArms.toggle()
 	end)
 
 	addCommand({ "silentaim" }, nil, function()
@@ -1733,6 +1942,7 @@ local function setupBloodyPlayground()
 
 	gameCleanup = function()
 		autoHealOn = false
+		if vrArms then vrArms.cleanup() end
 		BulletHandler.bullet = originalBullet
 		ActiveCast.new = originalCastNew
 		clearConnections(ammoConnections)
