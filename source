@@ -65,7 +65,6 @@ local saved = {
 	christmas     = true,
 	panel         = true,
 	whitelist     = {},
-	commands      = {},
 }
 
 local canSave = type(isfile) == "function" and type(readfile) == "function" and type(writefile) == "function"
@@ -469,38 +468,6 @@ local function findPartial(query)
 	return nil
 end
 
-local SAVED_ON = {
-	esp = "esp", fullbright = "fullbright", nofog = "fog", xray = "xray",
-	nightvision = "nightvision", noclip = "noclip", infinitejump = "infinitejump",
-	unlockcamera = "unlockcamera", firstperson = "camera", fly = "fly",
-	flyspeed = "flyspeed", speed = "speed", jumppower = "jumppower",
-	noclickdetectorlimits = "clicklimits", noproximitypromptlimits = "promptlimits",
-	instantproximityprompts = "instantprompts", disableproximityprompts = "disableprompts",
-	hideguis = "guis", hidepegasus = "hidden",
-}
-
-local SAVED_OFF = {
-	unesp = "esp", unfullbright = "fullbright", unfog = "fog", unxray = "xray",
-	unnightvision = "nightvision", clip = "noclip", uninfinitejump = "infinitejump",
-	ununlockcam = "unlockcamera", thirdperson = "camera", fixcamera = "camera", unfly = "fly",
-	uninstantproximityprompts = "instantprompts", enableproximityprompts = "disableprompts",
-	showguis = "guis", showpegasus = "hidden",
-}
-
-local function rememberCommand(name, args)
-	local line = name .. " " .. table.concat(args, " ")
-	if name == "autorejoin" then
-		saved.commands.autorejoin = not saved.commands.autorejoin and line or nil
-	elseif SAVED_ON[name] then
-		saved.commands[SAVED_ON[name]] = line
-	elseif SAVED_OFF[name] then
-		saved.commands[SAVED_OFF[name]] = nil
-	else
-		return
-	end
-	save()
-end
-
 local function runSingle(text, partial)
 	local words = {}
 	for word in stripPrefix(text):gmatch("%S+") do table.insert(words, word) end
@@ -512,11 +479,7 @@ local function runSingle(text, partial)
 		return
 	end
 	local ok, err = pcall(command.run, words)
-	if ok then
-		rememberCommand(command.aliases[1], words)
-	else
-		notify("Command error", err)
-	end
+	if not ok then notify("Command error", err) end
 end
 
 local function execute(raw, partial)
@@ -3061,20 +3024,8 @@ TweenService:Create(Intro, TweenInfo.new(0.3), { BackgroundTransparency = 1 }):P
 task.wait(0.3)
 Intro:Destroy()
 
-local function restoreCommands()
-	local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-	character:WaitForChild("HumanoidRootPart", 10)
-	if not ScreenGui.Parent then return end
-	for _, line in saved.commands do
-		local args = string.split(line, " ")
-		local command = lookup[table.remove(args, 1)]
-		if command then pcall(command.run, args) end
-	end
-end
-
 if ScreenGui.Parent then
 	collapse()
-	task.spawn(restoreCommands)
 	notify("Pegasus", touchOnly() and "Loaded. Tap the title bar to open the command bar."
 		or "Loaded. Press " .. prefix .. " to open the command bar.")
 end
