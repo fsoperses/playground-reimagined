@@ -792,8 +792,8 @@ local GameConfig = {
 		RetryDelay  = 0.25,
 		TextBoxPath = { "HDAdminGUIs", "CmdBar", "SearchFrame", "TextBox" },
 	},
-	AmmoAttributes    = { "CurrentAmmo", "Ammo", "Bullets" },
-	MaxAmmoAttributes = { "MaxAmmo", "MagSize", "MaxBullets" },
+	FireInterval      = 0.1,
+	StartReloadDelay  = 0.25,
 	AimHumanNames = {
 		["angrynilly"]      = true,
 		["Homeless Man"]    = true,
@@ -1137,6 +1137,212 @@ local function setupVrArms(remotes, modules)
 	return { toggle = toggle, cleanup = cleanup }
 end
 
+local function setupFireRate(modules, remotes, interruptReload, reload)
+	if type(getconnections) ~= "function" then
+		notify("Fire Rate", "Unavailable - missing getconnections")
+		return function() end
+	end
+
+	local interval = GameConfig.FireInterval
+	local effects = modules.Fx.Weapons.Tools
+	local mouse = LocalPlayer:GetMouse()
+	local held = false
+	local restores = {}
+
+	local function connect(signal, callback)
+		local connection = signal:Connect(callback)
+		table.insert(restores, function() connection:Disconnect() end)
+	end
+
+	local function set(target, key, value)
+		local original = target[key]
+		target[key] = value
+		table.insert(restores, function() target[key] = original end)
+	end
+
+	local function getWeapon(name)
+		return require(assert(modules.Weapons:FindFirstChild(name, true), "Missing weapon " .. name))
+	end
+
+	local function isFireInput(input)
+		return input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch
+			or input.KeyCode == Enum.KeyCode.ButtonR2
+	end
+
+	local function canAct(tool)
+		local character = LocalPlayer.Character
+		local humanoid = getHumanoid(character)
+		return humanoid ~= nil
+			and humanoid.Health > 0
+			and not character:GetAttribute("Stunned")
+			and not character:GetAttribute("Ragdoll")
+			and not humanoid:GetAttribute("Stunned")
+			and not humanoid:GetAttribute("Ragdoll")
+			and not tool:GetAttribute("Cooldown")
+	end
+
+	local function hasAmmo(tool, attribute)
+		return (tool:GetAttribute(attribute) or 0) > 0
+	end
+
+	local function throttled(action)
+		local nextTime = 0
+		return function(target)
+			if os.clock() >= nextTime then
+				nextTime = os.clock() + interval
+				action(target)
+			end
+		end
+	end
+
+	local function whileHeld(module, action)
+		local heartbeat = module.onHeartbeat
+		set(module, "onHeartbeat", function(state, deltaTime)
+			heartbeat(state, deltaTime)
+			if held and state.Equipped then action(state) end
+		end)
+	end
+
+	local function findThrow(state, animationName)
+		local signal = state.Animations[animationName]:GetMarkerReachedSignal("Throw")
+		for _, connection in getconnections(signal) do
+			if type(connection.Function) == "function" then return connection.Function end
+		end
+		return nil
+	end
+
+	local function skipThrowAnimation(module, animationName, prepare)
+		local activate = module.onActivate
+		set(module, "onActivate", function(state)
+			if not findThrow(state, animationName) then activate(state) end
+		end)
+		whileHeld(module, throttled(function(state)
+			local throw = findThrow(state, animationName)
+			if throw and canAct(state.Tool) and prepare(state) then task.spawn(throw) end
+		end))
+	end
+
+	connect(UserInputService.InputBegan, function(input, processed)
+		if isFireInput(input) and not processed then held = true end
+	end)
+	connect(UserInputService.InputEnded, function(input)
+		if isFireInput(input) then held = false end
+	end)
+
+	local railgun = require(effects.Railgun.Config).Gameplay
+	set(railgun, "Cooldown", interval)
+	set(railgun, "MinCharge", 0)
+	set(railgun, "FullCharge", interval)
+	set(railgun, "Overhold", interval)
+
+	local orbital = require(effects["Orbital Strike"].Config).Gameplay
+	set(orbital, "Cooldown", interval)
+	set(orbital, "LockTime", interval)
+
+	for _, name in { "P250", "Deagle", "Remington", "Spas 12", "AK47", "AR" } do
+		local module = getWeapon(name)
+		local heartbeat = module.onHeartbeat
+		set(module, "onHeartbeat", function(state, deltaTime)
+			local tool = state.Tool
+			tool:SetAttribute("FireRate", interval)
+			local shooting = held and state.Equipped and not state.Debounce and canAct(tool)
+				and hasAmmo(tool, "CurrentAmmo") and hasAmmo(tool, "ClientAmmo")
+			if shooting then interruptReload(tool) end
+			heartbeat(state, deltaTime)
+			if held and state.Equipped then module.onActivate(state) end
+			if shooting then task.defer(reload) end
+		end)
+	end
+
+	for _, name in { "Railgun", "Orbital Strike" } do
+		local module = getWeapon(name)
+		whileHeld(module, function(state) module.onActivate(state) end)
+	end
+
+	for _, name in { "Combat", "Knife", "Fire Axe", "Uber Combat" } do
+		local module = getWeapon(name)
+		set(module, "onActivate", throttled(module.onActivate))
+		whileHeld(module, function(state)
+			if not state.Tool.ManualActivationOnly then module.onActivate(state) end
+		end)
+	end
+
+	local throwables = {
+		rock = { velocity = 155, windup = true },
+		Scissors = { velocity = 235, originPart = "Base", windup = true },
+		Virus = { velocity = 100, originPart = "Base", windup = false },
+	}
+	for name, throwable in throwables do
+		local module = getWeapon(name)
+		set(module, "onActivate", function() end)
+		whileHeld(module, throttled(function(state)
+			if not canAct(state.Tool) then return end
+			local originPart = if throwable.originPart then state.Model[throwable.originPart] else state.Model.PrimaryPart
+			local origin = originPart.Position
+			local payload = {
+				velocity = throwable.velocity,
+				bullet = ReplicatedStorage.Models.Bullets[name],
+				origin = origin,
+				direction = (mouse.Hit.Position - origin).Unit,
+			}
+			if throwable.windup then remotes.Fire:FireServer(state.Tool, "Throw Start") end
+			task.spawn(function() remotes.Bullet:Invoke("Fire Bullet", state.Tool, payload) end)
+			remotes.Fire:FireServer(state.Tool, "Throw", payload)
+		end))
+	end
+
+	skipThrowAnimation(getWeapon("C4"), "C4 Throw", function(state)
+		local ready = hasAmmo(state.Tool, "ClientAmmo") and hasAmmo(state.Tool, "CurrentAmmo")
+		if ready then
+			interruptReload(state.Tool)
+			task.defer(reload)
+		end
+		return ready
+	end)
+
+	skipThrowAnimation(getWeapon("Airstrike"), require(effects.Airstrike.Config).Animations.Throw, function(state)
+		state.Thrown = false
+		state.Throwing = false
+		return true
+	end)
+
+	local takenOver = setmetatable({}, { __mode = "k" })
+
+	local function takeOverGrenade(tool)
+		if not takenOver[tool] then
+			for _, connection in getconnections(tool.Activated) do
+				local handler = connection.Function
+				if type(handler) == "function" and string.find(debug.info(handler, "s"), "FragGrenadeLogic") then
+					connection:Disable()
+					table.insert(restores, function() connection:Enable() end)
+					takenOver[tool] = true
+				end
+			end
+		end
+		return takenOver[tool] == true
+	end
+
+	local throwGrenade = throttled(function(tool)
+		local model = tool:FindFirstChild("Model")
+		local body = model and model:FindFirstChild("BodyAttach")
+		if body and canAct(tool) and hasAmmo(tool, "CurrentAmmo") then
+			interruptReload(tool)
+			remotes.Fire:FireServer(tool, "Throw", { direction = mouse.Hit.Position, origin = body.Position })
+			task.defer(reload)
+		end
+	end)
+
+	connect(RunService.Heartbeat, function()
+		local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Frag Grenade")
+		if tool and tool:IsA("Tool") and takeOverGrenade(tool) and held then throwGrenade(tool) end
+	end)
+
+	return function()
+		for _, restore in restores do restore() end
+	end
+end
+
 local gameCleanup
 
 local function setupBloodyPlayground()
@@ -1171,9 +1377,6 @@ local function setupBloodyPlayground()
 	local whitelist = saved.whitelist
 	local christmasUndo = {}
 	local paintBackup = {}
-	local reloading = false
-	local ammoConnections = {}
-	local characterConnections = {}
 	local desyncConnection
 	local realCFrame, realVelocity
 	local desyncToggle
@@ -1378,19 +1581,7 @@ local function setupBloodyPlayground()
 		return originalCastNew(caster, origin, direction, velocity, behavior)
 	end
 
-	local function readAttribute(tool, names)
-		for _, name in names do
-			local value = tool:GetAttribute(name)
-			if value ~= nil then return value, name end
-		end
-		return nil
-	end
-
-	local function getAmmo(tool)
-		local current = readAttribute(tool, GameConfig.AmmoAttributes)
-		local max = readAttribute(tool, GameConfig.MaxAmmoAttributes)
-		return current, max
-	end
+	local nextStartReload, nextShell = 0, 0
 
 	local function invokeReload(tool, action)
 		task.spawn(function()
@@ -1398,50 +1589,33 @@ local function setupBloodyPlayground()
 		end)
 	end
 
-	local function doReload(tool)
-		if reloading then return end
-		local current, max = getAmmo(tool)
-		if not current or not max or current >= max then return end
-		reloading = true
-		task.spawn(function()
-			invokeReload(tool, "Start Reload")
-			task.wait(GameConfig.ReloadDelay)
-			for _ = 1, max - current do
-				local fresh, freshMax = getAmmo(tool)
-				if fresh and freshMax and fresh >= freshMax then break end
-				invokeReload(tool, "New Shell")
-				invokeReload(tool, "Insert Shell")
-				task.wait(GameConfig.ReloadDelay)
-			end
-			invokeReload(tool, "Stop Reload")
-			reloading = false
-		end)
-	end
-
-	local function watchTool(tool)
-		clearConnections(ammoConnections)
-		local _, attribute = readAttribute(tool, GameConfig.AmmoAttributes)
-		if attribute then
-			table.insert(ammoConnections, tool:GetAttributeChangedSignal(attribute):Connect(function()
-				doReload(tool)
-			end))
+	local function reload()
+		local character = LocalPlayer.Character
+		local tool = character and character:FindFirstChildOfClass("Tool")
+		if not tool then return end
+		local current, max = tool:GetAttribute("CurrentAmmo"), tool:GetAttribute("MaxAmmo")
+		local now = os.clock()
+		if not (current and max) or now < nextShell then return end
+		nextShell = now + GameConfig.ReloadDelay
+		if current >= max then
+			if character:GetAttribute("Reloading") then invokeReload(tool, "Stop Reload") end
+			return
 		end
+		if not character:GetAttribute("Reloading") and now >= nextStartReload then
+			nextStartReload = now + GameConfig.StartReloadDelay
+			invokeReload(tool, "Start Reload")
+		end
+		invokeReload(tool, "New Shell")
+		invokeReload(tool, "Insert Shell")
 	end
 
-	local function watchCharacter(character)
-		clearConnections(characterConnections)
-		table.insert(characterConnections, character.ChildAdded:Connect(function(child)
-			if child:IsA("Tool") then watchTool(child) end
-		end))
-		table.insert(characterConnections, character.ChildRemoved:Connect(function(child)
-			if child:IsA("Tool") then
-				clearConnections(ammoConnections)
-				reloading = false
-			end
-		end))
-		local tool = character:FindFirstChildOfClass("Tool")
-		if tool then watchTool(tool) end
+	local function interruptReload(tool)
+		invokeReload(tool, "Stop Reload")
+		LocalPlayer.Character:SetAttribute("Reloading", false)
+		nextStartReload, nextShell = 0, 0
 	end
+
+	track(RunService.Heartbeat, reload)
 
 	local function runHeal(humanoid, root)
 		healing = true
@@ -1644,12 +1818,10 @@ local function setupBloodyPlayground()
 	addTeleportRow(1, 3)
 	addTeleportRow(4, 5)
 
-	track(LocalPlayer.CharacterAdded, function(character)
+	track(LocalPlayer.CharacterAdded, function()
 		stopDesync(false)
 		desyncToggle.set(false)
-		watchCharacter(character)
 	end)
-	if LocalPlayer.Character then watchCharacter(LocalPlayer.Character) end
 
 	local teleportByKey = {}
 	for _, place in GameConfig.Teleports do
@@ -1999,6 +2171,8 @@ local function setupBloodyPlayground()
 
 	if saved.christmas then task.spawn(enableChristmas) end
 
+	local stopFireRate = setupFireRate(Modules, Remotes, interruptReload, reload)
+
 	gameCleanup = function()
 		autoHealOn = false
 		stopAutoForceField()
@@ -2006,8 +2180,7 @@ local function setupBloodyPlayground()
 		if vrArms then vrArms.cleanup() end
 		BulletHandler.bullet = originalBullet
 		ActiveCast.new = originalCastNew
-		clearConnections(ammoConnections)
-		clearConnections(characterConnections)
+		stopFireRate()
 		if desyncEnabled then stopDesync(true) end
 		if christmasOn then disableChristmas() end
 		circleGui:Destroy()
