@@ -451,7 +451,10 @@ end
 
 local function moveNotification(shown)
 	notifyShown = shown
-	Notification:TweenPosition(UDim2.new(1, notificationX(), 1, shown and -106 or 20), "Out", "Quart", 0.4, true)
+	local target = if touchOnly()
+		then UDim2.new(0.5, -W / 2, 0, shown and 44 or -220)
+		else UDim2.new(1, notificationX(), 1, shown and -106 or 20)
+	Notification:TweenPosition(target, "Out", "Quart", 0.4, true)
 end
 
 local function notify(title, body)
@@ -474,15 +477,13 @@ end)
 
 local function slide(visibleHeight, duration, state)
 	windowState = state
-	local x = Holder.Position.X.Offset
-	if touchOnly() and touchFocused then
-		Holder:TweenPosition(UDim2.new(1, x, 0, 0), "Out", "Quart", duration, true)
+	if touchOnly() then
 		return
 	end
 	if stayOpen then
 		visibleHeight = H
 	end
-	Holder:TweenPosition(UDim2.new(1, x, 1, -visibleHeight), "Out", "Quart", duration, true)
+	Holder:TweenPosition(UDim2.new(1, Holder.Position.X.Offset, 1, -visibleHeight), "Out", "Quart", duration, true)
 end
 
 local function expand()
@@ -965,7 +966,8 @@ local panelLayout = make("UIListLayout", {
 make("UIPadding", { Parent = Panel, PaddingBottom = UDim.new(0, 5) })
 
 local function resizePanel()
-	local maxHeight = math.max(ScreenGui.AbsoluteSize.Y - H - 10, 60)
+	local reserved = if touchOnly() then 48 else H + 10
+	local maxHeight = math.max(ScreenGui.AbsoluteSize.Y - reserved, 60)
 	Panel.Size = UDim2.fromOffset(W, math.min(panelLayout.AbsoluteContentSize.Y + 5, maxHeight))
 end
 track(panelLayout:GetPropertyChangedSignal("AbsoluteContentSize"), resizePanel)
@@ -1065,13 +1067,72 @@ end
 local panelVisible = false
 
 local function applyPanelVisibility()
-	Panel.Visible = panelVisible and not (touchOnly() and touchFocused)
+	Panel.Visible = panelVisible and Holder.Visible and not (touchOnly() and touchFocused)
 end
 
 track(Holder:GetPropertyChangedSignal("Position"), function()
-	Panel.Position = Holder.Position
+	Panel.Position = if touchOnly()
+		then UDim2.new(1, notificationX(), 0, Holder.Position.Y.Offset)
+		else Holder.Position
 	applyPanelVisibility()
 end)
+
+do
+	local openButton = nil
+
+	if touchOnly() then
+		Holder.Visible = false
+		Panel.AnchorPoint = Vector2.zero
+		Notification.Position = UDim2.new(0.5, -W / 2, 0, -220)
+		Notification.ZIndex = 30
+
+		openButton = make(
+			"TextButton",
+			textProps({
+				Name = randomString(),
+				Parent = ScreenGui,
+				AnchorPoint = Vector2.new(0.5, 0),
+				Position = UDim2.new(0.5, 0, 0, 4),
+				Size = UDim2.fromOffset(40, 36),
+				BackgroundColor3 = CONFIG.Background,
+				FontFace = MONO_BOLD,
+				TextSize = 18,
+				TextColor3 = CONFIG.Accent,
+				Text = "P",
+			})
+		)
+		outline(openButton)
+
+		track(openButton.MouseButton1Click, function()
+			Holder.Visible = not Holder.Visible
+			if Holder.Visible then
+				Holder.Position = UDim2.new(1, math.floor(-ScreenGui.AbsoluteSize.X / 2) + 3, 0, 44)
+			else
+				Cmdbar:ReleaseFocus()
+			end
+			applyPanelVisibility()
+		end)
+	end
+
+	addCommand({ "hidepegasus" }, nil, function()
+		if openButton then
+			openButton.Visible = false
+			Holder.Visible = false
+			applyPanelVisibility()
+		else
+			Holder:TweenPosition(UDim2.new(1, 10, 1, -TH), "Out", "Quart", 0.3, true)
+		end
+		notify("Pegasus", "Hidden - run showpegasus to restore")
+	end)
+
+	addCommand({ "showpegasus" }, nil, function()
+		if openButton then
+			openButton.Visible = true
+		else
+			Holder:TweenPosition(UDim2.new(1, -W - GAP, 1, -TH), "Out", "Quart", 0.3, true)
+		end
+	end)
+end
 
 local BLOODY_PLAYGROUND_PLACE_ID = 18879239467
 local HAT_ID = "121091140513927"
@@ -3878,14 +3939,10 @@ addCommand({ "showguis" }, nil, function()
 	notify("GUIs", "Shown")
 end)
 
-addCommand({ "hidepegasus" }, nil, function()
-	Holder:TweenPosition(UDim2.new(1, 10, 1, -TH), "Out", "Quart", 0.3, true)
-	notify("Pegasus", "Hidden - run showpegasus to restore")
-end)
-
-addCommand({ "showpegasus" }, nil, function()
-	Holder:TweenPosition(UDim2.new(1, -W - GAP, 1, -TH), "Out", "Quart", 0.3, true)
-end)
+for _, name in { "hidepegasus", "showpegasus" } do
+	listOrder += 1
+	lookup[name].order = listOrder
+end
 
 addCommand({ "exitpegasus", "unloadpegasus" }, nil, function()
 	if env.PEGASUS_UNLOAD then
@@ -4063,7 +4120,9 @@ track(UserInputService.InputChanged, function(input)
 	local minX = math.min(-ScreenGui.AbsoluteSize.X + 1, maxX)
 	local x = math.clamp(holderStartX + input.Position.X - dragStartX, minX, maxX)
 	Holder.Position = UDim2.new(1, x, Holder.Position.Y.Scale, Holder.Position.Y.Offset)
-	Notification.Position = UDim2.new(1, notificationX(), 1, notifyShown and -106 or 20)
+	if not touchOnly() then
+		Notification.Position = UDim2.new(1, notificationX(), 1, notifyShown and -106 or 20)
+	end
 end)
 
 track(UserInputService.InputEnded, function(input)
@@ -4144,7 +4203,7 @@ if ScreenGui.Parent then
 	collapse()
 	notify(
 		"Pegasus",
-		touchOnly() and "Loaded. Tap the title bar to open the command bar."
+		touchOnly() and "Loaded. Tap P at the top to open the menu."
 			or "Loaded. Press " .. prefix .. " to open the command bar."
 	)
 end
