@@ -4166,7 +4166,7 @@ if queueOnTeleport then
 		end
 		queued = true
 		queueOnTeleport(
-			"loadstring(game:HttpGet('https://raw.githubusercontent.com/fsoperses/playground-reimagined/refs/heads/main/source'))()"
+			"loadstring(game:HttpGet('https://raw.githubusercontent.com/fsoperses/playground-reimagined/refs/heads/main/main-playground'))()"
 		)
 	end)
 end
