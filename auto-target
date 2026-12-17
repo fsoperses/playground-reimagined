@@ -1,0 +1,624 @@
+local AltUsernames = {
+	"ExampleAlt1",
+	"ExampleAlt2",
+	"ExampleAlt3",
+}
+
+local CONFIG = {
+	GameId = 6394301621,
+
+	ToggleKey = Enum.KeyCode.K,
+	MenuKey = Enum.KeyCode.RightShift,
+
+	ToolName = "Spas 12",
+	BulletName = "Default",
+	PelletSpeed = 2000,
+	PelletsPerShot = 8,
+	HeadDamage = 15,
+	FireInterval = 0.1,
+	BackstabOffset = 1.2,
+	ProtectedReserve = 4,
+
+	AmmoAttribute = "CurrentAmmo",
+	MaxAmmoAttribute = "MaxAmmo",
+	FallbackMaxAmmo = 8,
+	ReloadDelay = 0.05,
+	StartReloadDelay = 0.25,
+
+	PickupSettle = 0.3,
+	PickupRetry = 0.5,
+	PickupTimeout = 10,
+	PickupCooldown = 2,
+
+	TeleportPosition = Vector3.new(671, 2347, 464),
+	TeleportTolerance = 5,
+}
+
+local OFF_COLOR = Color3.fromRGB(45, 45, 52)
+local ON_COLOR = Color3.fromRGB(190, 45, 55)
+local WHITELIST_COLOR = Color3.fromRGB(45, 110, 70)
+local VIEW_COLOR = Color3.fromRGB(45, 90, 170)
+local WHITELIST_FOLDER = "Whitelisted"
+local WHITELIST_FILE = "Whitelisted/whitelist.json"
+local TITLE_HEIGHT = 28
+local WINDOW_SIZE = UDim2.fromOffset(260, 360)
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+
+if game.GameId ~= CONFIG.GameId then
+	return warn("[HitTest] wrong game")
+end
+
+local env = type(getgenv) == "function" and getgenv() or _G
+if type(env.HitTestCleanup) == "function" then
+	env.HitTestCleanup()
+end
+
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 15)
+local Fire = Remotes and Remotes:WaitForChild("Fire", 15)
+local Reload = Remotes and Remotes:WaitForChild("Reload", 15)
+local Models = ReplicatedStorage:WaitForChild("Models", 15)
+local Bullets = Models and Models:WaitForChild("Bullets", 15)
+local Bullet = Bullets and Bullets:WaitForChild(CONFIG.BulletName, 15)
+
+if not (Fire and Fire:IsA("RemoteEvent") and Reload and Reload:IsA("RemoteFunction") and Bullet) then
+	return warn("[HitTest] game remotes or bullet model not found")
+end
+
+local excluded = {}
+for _, name in ipairs(AltUsernames) do
+	excluded[name:lower()] = true
+end
+
+local running = true
+local enabled = false
+local selected = {}
+local rows = {}
+local connections = {}
+local lastTargeted = setmetatable({}, { __mode = "k" })
+local nextShot, nextShell, nextStartReload = 0, 0, 0
+
+local whitelist = {}
+local canSave = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+	and type(isfolder) == "function" and type(makefolder) == "function"
+
+local function loadWhitelist()
+	if not (canSave and isfile(WHITELIST_FILE)) then
+		return
+	end
+	local ok, data = pcall(function()
+		return HttpService:JSONDecode(readfile(WHITELIST_FILE))
+	end)
+	if ok and type(data) == "table" and type(data.users) == "table" then
+		for id, name in pairs(data.users) do
+			local userId = tonumber(id)
+			if userId then
+				whitelist[userId] = tostring(name)
+			end
+		end
+	end
+end
+
+local function saveWhitelist()
+	if not canSave then
+		return
+	end
+	local users = {}
+	for userId, name in pairs(whitelist) do
+		users[tostring(userId)] = name
+	end
+	pcall(function()
+		if not isfolder(WHITELIST_FOLDER) then
+			makefolder(WHITELIST_FOLDER)
+		end
+		writefile(WHITELIST_FILE, HttpService:JSONEncode({ version = 1, users = users }))
+	end)
+end
+
+loadWhitelist()
+
+local function getTool(container)
+	if container then
+		for _, child in ipairs(container:GetChildren()) do
+			if child.Name == CONFIG.ToolName and child:IsA("Tool") then
+				return child
+			end
+		end
+	end
+	return nil
+end
+
+local function hasTool()
+	return getTool(LocalPlayer.Character) or getTool(LocalPlayer:FindFirstChildOfClass("Backpack"))
+end
+
+local function equipTool()
+	local character = LocalPlayer.Character
+	local held = getTool(character)
+	if held then
+		return held
+	end
+	local stored = getTool(LocalPlayer:FindFirstChildOfClass("Backpack"))
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if stored and humanoid then
+		humanoid:EquipTool(stored)
+	end
+	return nil
+end
+
+local function getTarget(player)
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local head = character and character:FindFirstChild("Head")
+	if not (head and humanoid and humanoid.Health > 0) then
+		return nil
+	end
+	return {
+		player = player,
+		head = head,
+		health = humanoid.Health,
+		protected = character:FindFirstChildWhichIsA("ForceField") ~= nil,
+	}
+end
+
+local function hasPriority(a, b)
+	if a.protected ~= b.protected then
+		return b.protected
+	end
+	local lastA = lastTargeted[a.player] or 0
+	local lastB = lastTargeted[b.player] or 0
+	if lastA ~= lastB then
+		return lastA < lastB
+	end
+	return a.health < b.health
+end
+
+local function getTargets()
+	local targets = {}
+	local chosen = 0
+	for _, player in ipairs(Players:GetPlayers()) do
+		if selected[player.UserId] then
+			chosen += 1
+			local target = getTarget(player)
+			if target then
+				table.insert(targets, target)
+			end
+		end
+	end
+	table.sort(targets, hasPriority)
+	return targets, chosen
+end
+
+local function getShotOrigin()
+	local character = LocalPlayer.Character
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Model") and child.Name == CONFIG.ToolName then
+			local base = child:FindFirstChild("Base")
+			local firepoint = base and base:FindFirstChild("Firepoint")
+			if firepoint and firepoint:IsA("Attachment") then
+				return firepoint.WorldPosition
+			end
+		end
+	end
+	local head = character:FindFirstChild("Head")
+	return head and head.Position
+end
+
+local function sendShot(tool, origin, head)
+	Fire:FireServer(tool, "Fire", {
+		velocity = CONFIG.PelletSpeed,
+		bullet = Bullet,
+		origin = origin,
+		direction = (head.Position - origin).Unit,
+	})
+end
+
+local function sendHit(tool, head)
+	local root = head.Parent and head.Parent:FindFirstChild("HumanoidRootPart")
+	local facing = root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
+	local position = head.Position + facing * CONFIG.BackstabOffset
+	Fire:FireServer(tool.Name, "Hit", {
+		hit = head,
+		normal = -facing,
+		position = position,
+		velocity = -facing * CONFIG.PelletSpeed,
+		bullet_cframe = CFrame.new(position),
+	})
+end
+
+local function invokeReload(tool, action)
+	task.spawn(pcall, Reload.InvokeServer, Reload, tool, action)
+end
+
+local function reload(tool)
+	local character = LocalPlayer.Character
+	local ammo = tool:GetAttribute(CONFIG.AmmoAttribute)
+	local now = os.clock()
+	if not character or type(ammo) ~= "number" or now < nextShell then
+		return
+	end
+	nextShell = now + CONFIG.ReloadDelay
+
+	local maxAmmo = tool:GetAttribute(CONFIG.MaxAmmoAttribute)
+	if type(maxAmmo) ~= "number" then
+		maxAmmo = CONFIG.FallbackMaxAmmo
+	end
+	local reloading = character:GetAttribute("Reloading")
+	if ammo >= maxAmmo then
+		if reloading then
+			invokeReload(tool, "Stop Reload")
+		end
+		return
+	end
+	if not reloading and now >= nextStartReload then
+		nextStartReload = now + CONFIG.StartReloadDelay
+		invokeReload(tool, "Start Reload")
+	end
+	for _ = 1, maxAmmo - ammo do
+		invokeReload(tool, "New Shell")
+		invokeReload(tool, "Insert Shell")
+	end
+end
+
+local function interruptReload(tool)
+	invokeReload(tool, "Stop Reload")
+	LocalPlayer.Character:SetAttribute("Reloading", false)
+	nextShell, nextStartReload = 0, 0
+end
+
+local function step()
+	if not enabled then
+		return "off"
+	end
+	local targets, chosen = getTargets()
+	if chosen == 0 then
+		return "no players selected"
+	end
+
+	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not (root and humanoid and humanoid.Health > 0) then
+		return "waiting for respawn"
+	end
+	if (root.Position - CONFIG.TeleportPosition).Magnitude > CONFIG.TeleportTolerance then
+		root.CFrame = CFrame.new(CONFIG.TeleportPosition)
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
+
+	local tool = equipTool()
+	if not tool then
+		return "waiting for " .. CONFIG.ToolName
+	end
+	local ammo = tool:GetAttribute(CONFIG.AmmoAttribute)
+	if type(ammo) ~= "number" then
+		return "ammo attribute missing"
+	end
+
+	local now = os.clock()
+	if ammo <= 0 or now < nextShot then
+		reload(tool)
+		return nil
+	end
+	local first = targets[1]
+	if not first then
+		reload(tool)
+		return "targets dead or spawning"
+	end
+	if first.protected and ammo <= CONFIG.ProtectedReserve then
+		reload(tool)
+		return "holding ammo for ForceField"
+	end
+
+	interruptReload(tool)
+	local origin = getShotOrigin()
+	if not origin then
+		return "no shot origin"
+	end
+	sendShot(tool, origin, first.head)
+	nextShot += CONFIG.FireInterval
+	if nextShot < now then
+		nextShot = now + CONFIG.FireInterval
+	end
+
+	local pellets = CONFIG.PelletsPerShot
+	for _, target in ipairs(targets) do
+		local count = math.min(pellets, math.ceil(target.health / CONFIG.HeadDamage))
+		for _ = 1, count do
+			sendHit(tool, target.head)
+		end
+		lastTargeted[target.player] = now
+		pellets -= count
+		if pellets <= 0 then
+			break
+		end
+	end
+	for _ = 1, pellets do
+		sendHit(tool, first.head)
+	end
+	task.defer(reload, tool)
+	return "shooting"
+end
+
+local function pickUpTool()
+	local map = workspace:WaitForChild("Map", 10)
+	local weaponTables = map and map:WaitForChild("Weapon Tables", 10)
+	local weapon = weaponTables and weaponTables:WaitForChild(CONFIG.ToolName, 10)
+	local base = weapon and weapon:WaitForChild("Base", 10)
+	local prompt = base and base:WaitForChild("ProximityPrompt", 10)
+	local character = LocalPlayer.Character
+	local root = character and character:WaitForChild("HumanoidRootPart", 10)
+	local humanoid = character and character:WaitForChild("Humanoid", 10)
+	if not (prompt and root and humanoid and humanoid.Health > 0) then
+		return
+	end
+
+	root.CFrame = CFrame.new(base.Position + Vector3.new(0, 2.5, 0))
+	root.AssemblyLinearVelocity = Vector3.zero
+	task.wait(CONFIG.PickupSettle)
+	prompt.HoldDuration = 0
+	prompt.RequiresLineOfSight = false
+
+	local deadline = os.clock() + CONFIG.PickupTimeout
+	while running and enabled and character.Parent and humanoid.Health > 0 and not hasTool() and os.clock() < deadline do
+		fireproximityprompt(prompt)
+		task.wait(CONFIG.PickupRetry)
+	end
+end
+
+local function connect(signal, callback)
+	table.insert(connections, signal:Connect(callback))
+end
+
+local function make(class, parent, props)
+	local object = Instance.new(class)
+	for key, value in pairs(props) do
+		object[key] = value
+	end
+	object.Parent = parent
+	return object
+end
+
+local function makeLabel(class, parent, text, position, size)
+	return make(class, parent, {
+		Text = text,
+		Position = position,
+		Size = size,
+		BorderSizePixel = 0,
+		BackgroundColor3 = OFF_COLOR,
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.Code,
+		TextSize = 14,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+end
+
+local guiParent = type(gethui) == "function" and gethui() or LocalPlayer:WaitForChild("PlayerGui")
+local gui = make("ScreenGui", guiParent, { Name = "HitTestSelector", ResetOnSpawn = false })
+local window = make("Frame", gui, {
+	Position = UDim2.fromOffset(20, 120),
+	Size = WINDOW_SIZE,
+	BackgroundColor3 = Color3.fromRGB(20, 20, 24),
+	BorderSizePixel = 0,
+})
+local title = makeLabel("TextLabel", window, "Target Selector", UDim2.new(), UDim2.new(1, -TITLE_HEIGHT, 0, TITLE_HEIGHT))
+title.Active = true
+local collapseButton = makeLabel("TextButton", window, "-", UDim2.new(1, -TITLE_HEIGHT, 0, 0), UDim2.fromOffset(TITLE_HEIGHT, TITLE_HEIGHT))
+local body = make("Frame", window, {
+	Position = UDim2.fromOffset(0, TITLE_HEIGHT),
+	Size = UDim2.new(1, 0, 1, -TITLE_HEIGHT),
+	BackgroundTransparency = 1,
+})
+local toggleButton = makeLabel("TextButton", body, "Kill: OFF", UDim2.fromOffset(6, 4), UDim2.new(1, -12, 0, 32))
+local allButton = makeLabel("TextButton", body, "All", UDim2.fromOffset(6, 40), UDim2.new(0.5, -9, 0, 28))
+local noneButton = makeLabel("TextButton", body, "None", UDim2.new(0.5, 3, 0, 40), UDim2.new(0.5, -9, 0, 28))
+local playerList = make("ScrollingFrame", body, {
+	Position = UDim2.fromOffset(6, 74),
+	Size = UDim2.new(1, -12, 1, -104),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 4,
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+})
+make("UIListLayout", playerList, { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.Name })
+local statusLabel = makeLabel("TextLabel", body, "off", UDim2.new(0, 0, 1, -26), UDim2.new(1, 0, 0, 26))
+
+local viewing = nil
+
+local function getHumanoid(player)
+	local character = player.Character
+	return character and character:FindFirstChildOfClass("Humanoid")
+end
+
+local function refreshRow(player)
+	local row = rows[player]
+	local isWhitelisted = whitelist[player.UserId] ~= nil
+	row.button.BackgroundColor3 = selected[player.UserId] and ON_COLOR or OFF_COLOR
+	row.button.TextTransparency = isWhitelisted and 0.5 or 0
+	row.whitelist.BackgroundColor3 = isWhitelisted and WHITELIST_COLOR or OFF_COLOR
+	row.view.BackgroundColor3 = viewing == player and VIEW_COLOR or OFF_COLOR
+end
+
+local function setViewing(player)
+	viewing = player
+	if not player then
+		local camera = workspace.CurrentCamera
+		local humanoid = getHumanoid(LocalPlayer)
+		if camera and humanoid then
+			camera.CameraSubject = humanoid
+		end
+	end
+	for listed in pairs(rows) do
+		refreshRow(listed)
+	end
+end
+
+local function setSelected(player, value)
+	if value and whitelist[player.UserId] then
+		return
+	end
+	selected[player.UserId] = value or nil
+	refreshRow(player)
+end
+
+local function toggleWhitelist(player)
+	local userId = player.UserId
+	if whitelist[userId] then
+		whitelist[userId] = nil
+	else
+		whitelist[userId] = player.Name
+		selected[userId] = nil
+	end
+	saveWhitelist()
+	refreshRow(player)
+end
+
+local function addRow(player)
+	if player == LocalPlayer or excluded[player.Name:lower()] or rows[player] then
+		return
+	end
+	local frame = make("Frame", playerList, {
+		Name = player.Name:lower(),
+		Size = UDim2.new(1, -6, 0, 30),
+		BackgroundTransparency = 1,
+	})
+	local label = player.DisplayName .. " (@" .. player.Name .. ")"
+	local button = makeLabel("TextButton", frame, label, UDim2.new(), UDim2.new(1, -68, 1, 0))
+	local viewButton = makeLabel("TextButton", frame, "V", UDim2.new(1, -64, 0, 0), UDim2.new(0, 30, 1, 0))
+	local whitelistButton = makeLabel("TextButton", frame, "W", UDim2.new(1, -30, 0, 0), UDim2.new(0, 30, 1, 0))
+	rows[player] = { frame = frame, button = button, view = viewButton, whitelist = whitelistButton }
+	refreshRow(player)
+	button.Activated:Connect(function()
+		setSelected(player, not selected[player.UserId])
+	end)
+	viewButton.Activated:Connect(function()
+		setViewing(viewing ~= player and player or nil)
+	end)
+	whitelistButton.Activated:Connect(function()
+		toggleWhitelist(player)
+	end)
+end
+
+local function removeRow(player)
+	if viewing == player then
+		setViewing(nil)
+	end
+	if rows[player] then
+		rows[player].frame:Destroy()
+		rows[player] = nil
+	end
+end
+
+connect(RunService.RenderStepped, function()
+	if not viewing then
+		return
+	end
+	local camera = workspace.CurrentCamera
+	local humanoid = getHumanoid(viewing)
+	if camera and humanoid and camera.CameraSubject ~= humanoid then
+		camera.CameraSubject = humanoid
+	end
+end)
+
+local function toggle()
+	enabled = not enabled
+	toggleButton.Text = enabled and "Kill: ON" or "Kill: OFF"
+	toggleButton.BackgroundColor3 = enabled and ON_COLOR or OFF_COLOR
+end
+
+local function toggleCollapsed()
+	body.Visible = not body.Visible
+	collapseButton.Text = body.Visible and "-" or "+"
+	window.Size = body.Visible and WINDOW_SIZE or UDim2.fromOffset(WINDOW_SIZE.X.Offset, TITLE_HEIGHT)
+end
+
+local function isPointer(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+
+connect(toggleButton.Activated, toggle)
+connect(collapseButton.Activated, toggleCollapsed)
+connect(allButton.Activated, function()
+	for player in pairs(rows) do
+		setSelected(player, true)
+	end
+end)
+connect(noneButton.Activated, function()
+	table.clear(selected)
+	for player in pairs(rows) do
+		setSelected(player, false)
+	end
+end)
+connect(Players.PlayerAdded, addRow)
+connect(Players.PlayerRemoving, removeRow)
+for _, player in ipairs(Players:GetPlayers()) do
+	addRow(player)
+end
+
+local dragStart, startPosition
+connect(title.InputBegan, function(input)
+	if isPointer(input) then
+		dragStart, startPosition = input.Position, window.Position
+	end
+end)
+connect(UserInputService.InputChanged, function(input)
+	local moved = input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+	if dragStart and moved then
+		local delta = input.Position - dragStart
+		window.Position = startPosition + UDim2.fromOffset(delta.X, delta.Y)
+	end
+end)
+connect(UserInputService.InputEnded, function(input)
+	if isPointer(input) then
+		dragStart = nil
+	end
+end)
+connect(UserInputService.InputBegan, function(input, processed)
+	if processed then
+		return
+	end
+	if input.KeyCode == CONFIG.ToggleKey then
+		toggle()
+	elseif input.KeyCode == CONFIG.MenuKey then
+		window.Visible = not window.Visible
+	end
+end)
+
+env.HitTestCleanup = function()
+	running = false
+	enabled = false
+	for _, connection in ipairs(connections) do
+		connection:Disconnect()
+	end
+	setViewing(nil)
+	gui:Destroy()
+end
+
+local canPickUp = type(fireproximityprompt) == "function"
+
+task.spawn(function()
+	local nextPickup = 0
+	while running do
+		local ok, result = pcall(function()
+			if enabled and next(selected) and canPickUp and not hasTool() and os.clock() >= nextPickup then
+				pickUpTool()
+				nextPickup = os.clock() + CONFIG.PickupCooldown
+			end
+			return running and step() or nil
+		end)
+		if not ok then
+			result = tostring(result)
+		end
+		if running and result then
+			statusLabel.Text = result
+		end
+		task.wait()
+	end
+end)
