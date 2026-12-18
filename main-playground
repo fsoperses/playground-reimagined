@@ -179,10 +179,6 @@ end
 
 local GUI_ROOT = pickGuiRoot()
 
-local function guiRoot()
-	return GUI_ROOT
-end
-
 local function randomString()
 	local characters = {}
 	for index = 1, math.random(10, 20) do
@@ -227,7 +223,7 @@ local ScreenGui = make("ScreenGui", {
 	ResetOnSpawn = false,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	DisplayOrder = 2147483647,
-	Parent = guiRoot(),
+	Parent = GUI_ROOT,
 })
 
 env.PEGASUS_UNLOAD = function()
@@ -1165,219 +1161,6 @@ do
 	end)
 end
 
-local MOBILE_BUTTON = {
-	ShowOnDesktop = false,
-	WaitTimeout = 10,
-	Gap = 12,
-	PressedTransparency = 0.45,
-	Fallback = {
-		Size = UDim2.fromOffset(120, 64),
-		Positions = { UDim2.new(1, -150, 1, -230), UDim2.new(1, -150, 1, -150) },
-		Font = Enum.Font.Michroma,
-		TextSize = 16,
-		TextColor = Color3.fromRGB(235, 225, 225),
-		GradientLeft = Color3.fromRGB(100, 0, 0),
-		GradientRight = Color3.fromRGB(160, 0, 0),
-		CornerRadius = UDim.new(0, 8),
-	},
-}
-
-local function findGameButton(text)
-	local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-	if not playerGui then
-		return nil
-	end
-	for _, descendant in playerGui:GetDescendants() do
-		local isText = descendant:IsA("TextButton") or descendant:IsA("TextLabel")
-		if
-			isText
-			and descendant.Text == text
-			and descendant.AbsoluteSize.X > 0
-			and not descendant:IsDescendantOf(ScreenGui)
-		then
-			return descendant:IsA("GuiButton") and descendant
-				or descendant:FindFirstAncestorWhichIsA("GuiButton")
-				or descendant
-		end
-	end
-	return nil
-end
-
-local function waitForGameButton(text)
-	local deadline = os.clock() + MOBILE_BUTTON.WaitTimeout
-	repeat
-		local found = findGameButton(text)
-		if found then
-			return found
-		end
-		task.wait(0.5)
-	until os.clock() > deadline or not ScreenGui.Parent
-	return nil
-end
-
-local function cloneGameButton(template, text, label)
-	local clone = template:Clone()
-	for _, descendant in clone:GetDescendants() do
-		if descendant:IsA("LuaSourceContainer") then
-			descendant:Destroy()
-		end
-	end
-	for _, child in clone:GetChildren() do
-		if child:IsA("UIScale") or child:IsA("UIAspectRatioConstraint") or child:IsA("UISizeConstraint") then
-			child:Destroy()
-		end
-	end
-	local function relabel(object)
-		if (object:IsA("TextButton") or object:IsA("TextLabel")) and object.Text == text then
-			object.Text = label
-			object.TextScaled = true
-		end
-	end
-	relabel(clone)
-	for _, descendant in clone:GetDescendants() do
-		relabel(descendant)
-	end
-	clone.Name = randomString()
-	clone.Active = true
-	clone.AnchorPoint = Vector2.zero
-	return clone
-end
-
-local function createMobileButton(spec)
-	local control = {}
-	local visible = false
-	local button, restTransparency, activeInput
-	local generation = 0
-	local buildConnections = {}
-
-	local function release()
-		if not activeInput then
-			return
-		end
-		activeInput = nil
-		if button then
-			button.BackgroundTransparency = restTransparency
-		end
-		if spec.onUp then
-			spec.onUp()
-		end
-	end
-
-	local function bind(newButton)
-		button = newButton
-		restTransparency = newButton.BackgroundTransparency
-		newButton.Visible = visible
-		table.insert(
-			buildConnections,
-			newButton.InputBegan:Connect(function(input)
-				local inputType = input.UserInputType
-				local isPress = inputType == Enum.UserInputType.Touch or inputType == Enum.UserInputType.MouseButton1
-				if activeInput or not isPress then
-					return
-				end
-				activeInput = input
-				newButton.BackgroundTransparency = MOBILE_BUTTON.PressedTransparency
-				spec.onDown()
-			end)
-		)
-	end
-
-	local function buildFallback()
-		local style = MOBILE_BUTTON.Fallback
-		local newButton = make("TextButton", {
-			Name = randomString(),
-			Parent = ScreenGui,
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			Size = style.Size,
-			Position = style.Positions[spec.slot],
-			Font = style.Font,
-			TextSize = style.TextSize,
-			TextColor3 = style.TextColor,
-			Text = spec.label,
-			Visible = false,
-		})
-		make("UICorner", { Parent = newButton, CornerRadius = style.CornerRadius })
-		make("UIGradient", {
-			Parent = newButton,
-			Color = ColorSequence.new(style.GradientLeft, style.GradientRight),
-		})
-		return newButton
-	end
-
-	local function build()
-		generation += 1
-		local current = generation
-		release()
-		clearConnections(buildConnections)
-		if button then
-			button:Destroy()
-			button = nil
-		end
-		task.spawn(function()
-			local template = waitForGameButton(spec.templateText)
-			if current ~= generation or not ScreenGui.Parent then
-				return
-			end
-			local host = template and template:FindFirstAncestorWhichIsA("LayerCollector")
-			if not host then
-				bind(buildFallback())
-				return
-			end
-			local newButton = cloneGameButton(template, spec.templateText, spec.label)
-			local function place()
-				if not (template.Parent and host.Parent) then
-					return
-				end
-				local size = template.AbsoluteSize
-				local offset = template.AbsolutePosition - host.AbsolutePosition
-				newButton.Size = UDim2.fromOffset(size.X, size.Y)
-				newButton.Position = UDim2.fromOffset(offset.X - size.X - MOBILE_BUTTON.Gap, offset.Y)
-			end
-			place()
-			newButton.Parent = host
-			bind(newButton)
-			table.insert(buildConnections, template:GetPropertyChangedSignal("AbsolutePosition"):Connect(place))
-			table.insert(buildConnections, template:GetPropertyChangedSignal("AbsoluteSize"):Connect(place))
-			table.insert(
-				buildConnections,
-				template.AncestryChanged:Connect(function()
-					if not template:IsDescendantOf(game) then
-						task.defer(build)
-					end
-				end)
-			)
-		end)
-	end
-
-	function control.setVisible(value)
-		visible = value
-		if button then
-			button.Visible = value
-		end
-		if not value then
-			release()
-		end
-	end
-
-	track(UserInputService.InputEnded, function(input)
-		if input == activeInput then
-			release()
-		end
-	end)
-
-	onUnload(function()
-		generation += 1
-		release()
-		clearConnections(buildConnections)
-		if button then
-			button:Destroy()
-		end
-	end)
-
-	build()
-	return control
-end
-
 local BLOODY_PLAYGROUND_PLACE_ID = 18879239467
 local HAT_ID = "121091140513927"
 
@@ -1433,7 +1216,6 @@ local GameConfig = {
 		MeleeTools = { "Combat", "Uber Combat" },
 		ToggleKey = Enum.KeyCode.RightBracket,
 		GrabKey = Enum.KeyCode.E,
-		TapMaxTime = 0.3,
 		PunchInput = Enum.UserInputType.MouseButton1,
 		SendInterval = 0.016,
 		MaxReach = 5.8,
@@ -1493,7 +1275,7 @@ local GameConfig = {
 	},
 }
 
-local function setupVrArms(remotes, modules, onToggled)
+local function setupVrArms(remotes, modules)
 	local vrConfig = GameConfig.VR
 	local fxRemote = remotes:FindFirstChild(vrConfig.FxRemoteName)
 	local swingRemote = remotes:FindFirstChild(vrConfig.SwingRemoteName)
@@ -1788,15 +1570,12 @@ local function setupVrArms(remotes, modules, onToggled)
 			stopPosing()
 		end
 		notify("VR Arms", state.enabled and "Enabled" or "Disabled")
-		onToggled(state.enabled)
 	end
 
 	local function cleanup()
 		state.enabled = false
 		unbindCharacter()
 	end
-
-	local pendingTaps = setmetatable({}, { __mode = "k" })
 
 	track(LocalPlayer.CharacterAdded, function(character)
 		task.spawn(bindCharacter, character)
@@ -1816,8 +1595,6 @@ local function setupVrArms(remotes, modules, onToggled)
 			if state.renderConnection then
 				startPunch()
 			end
-		elseif input.UserInputType == Enum.UserInputType.Touch then
-			pendingTaps[input] = { position = input.Position, time = os.clock() }
 		elseif swingRemote and state.renderConnection and input.KeyCode == vrConfig.GrabKey then
 			local now = os.clock()
 			if now - state.lastGrab >= vrConfig.GrabCooldown then
@@ -1826,29 +1603,12 @@ local function setupVrArms(remotes, modules, onToggled)
 			end
 		end
 	end)
-	track(UserInputService.InputEnded, function(input)
-		local tap = pendingTaps[input]
-		if not tap then
-			return
-		end
-		pendingTaps[input] = nil
-		local moved = (input.Position - tap.position).Magnitude
-		if state.renderConnection and moved < CONFIG.TapSlopPixels and os.clock() - tap.time <= vrConfig.TapMaxTime then
-			startPunch()
-		end
-	end)
 
 	if LocalPlayer.Character then
 		task.spawn(bindCharacter, LocalPlayer.Character)
 	end
 
-	local function punchFromButton()
-		if state.renderConnection then
-			startPunch()
-		end
-	end
-
-	return { toggle = toggle, cleanup = cleanup, punch = punchFromButton }
+	return { toggle = toggle, cleanup = cleanup }
 end
 
 local function setupFireRate(modules, remotes, interruptReload, reload, getAimHit)
@@ -1859,7 +1619,6 @@ local function setupFireRate(modules, remotes, interruptReload, reload, getAimHi
 
 	local interval = GameConfig.FireInterval
 	local heldInput = nil
-	local spamHeld = false
 	local restores = {}
 
 	local function restoreAll()
@@ -1889,13 +1648,11 @@ local function setupFireRate(modules, remotes, interruptReload, reload, getAimHi
 	end
 
 	local function isFireInput(input)
-		return input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch
-			or input.KeyCode == Enum.KeyCode.ButtonR2
+		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.KeyCode == Enum.KeyCode.ButtonR2
 	end
 
 	local function isHeld()
-		return heldInput ~= nil or spamHeld
+		return heldInput ~= nil
 	end
 
 	local function canAct(tool)
@@ -2128,9 +1885,7 @@ local function setupFireRate(modules, remotes, interruptReload, reload, getAimHi
 		notify("Fire Rate", "Setup failed - game data changed")
 	end
 
-	return restoreAll, function(value)
-		spamHeld = value
-	end
+	return restoreAll
 end
 
 local function setupBloodyPlayground()
@@ -2404,7 +2159,7 @@ local function setupBloodyPlayground()
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		DisplayOrder = 1000000,
-		Parent = guiRoot(),
+		Parent = GUI_ROOT,
 	})
 	onUnload(function()
 		circleGui:Destroy()
@@ -2851,24 +2606,7 @@ local function setupBloodyPlayground()
 		end
 	end
 
-	local function detonateC4()
-		local character = LocalPlayer.Character
-		if not character then
-			return
-		end
-		local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-		local tool = character:FindFirstChild("C4") or (backpack and backpack:FindFirstChild("C4"))
-		if tool then
-			FireRemote:FireServer(tool, "Detonate")
-		end
-	end
-
-	local vrPunchButton
-	local vrArms = setupVrArms(Remotes, Modules, function(enabled)
-		if vrPunchButton then
-			vrPunchButton.setVisible(enabled)
-		end
-	end)
+	local vrArms = not touchOnly() and setupVrArms(Remotes, Modules) or nil
 	if vrArms then
 		onUnload(vrArms.cleanup)
 	end
@@ -2910,8 +2648,6 @@ local function setupBloodyPlayground()
 			setAimMode(aimMode == "npc" and "player" or "npc")
 		elseif key == Enum.KeyCode.X then
 			setDesync(not desyncEnabled)
-		elseif key == Enum.KeyCode.T then
-			detonateC4()
 		elseif teleportByKey[key] then
 			local ctrlHeld = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
 				or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
@@ -3245,15 +2981,15 @@ local function setupBloodyPlayground()
 		notify("Whitelist", "Removed " .. joinNames(targets))
 	end)
 
-	addCommand({ "vrarms", "vr" }, nil, function()
-		if not vrArms then
-			notify("VR Arms", "Unavailable - game data not found")
-			return
-		end
-		vrArms.toggle()
-	end)
-
-	addCommand({ "detonatec4", "c4" }, nil, detonateC4)
+	if not touchOnly() then
+		addCommand({ "vrarms", "vr" }, nil, function()
+			if not vrArms then
+				notify("VR Arms", "Unavailable - game data not found")
+				return
+			end
+			vrArms.toggle()
+		end)
+	end
 
 	addCommand({ "headscale" }, nil, function()
 		if headConnection then
@@ -3336,30 +3072,8 @@ local function setupBloodyPlayground()
 	if saved.headscale then
 		headConnection = RunService.Stepped:Connect(updateHeads)
 	end
-	local restoreFireRate, setSpamHeld = setupFireRate(Modules, Remotes, interruptReload, reload, getAimHit)
-	onUnload(restoreFireRate)
 
-	if touchOnly() or MOBILE_BUTTON.ShowOnDesktop then
-		createMobileButton({
-			label = "Hold Spam",
-			templateText = "Block",
-			slot = 1,
-			onDown = function()
-				setSpamHeld(true)
-			end,
-			onUp = function()
-				setSpamHeld(false)
-			end,
-		}).setVisible(true)
-		if vrArms then
-			vrPunchButton = createMobileButton({
-				label = "VR Punch",
-				templateText = "Stomp",
-				slot = 2,
-				onDown = vrArms.punch,
-			})
-		end
-	end
+	onUnload(setupFireRate(Modules, Remotes, interruptReload, reload, getAimHit))
 end
 
 if game.PlaceId == BLOODY_PLAYGROUND_PLACE_ID then
@@ -3435,7 +3149,7 @@ local function updateEsp(player)
 	local entry = espEntries[player]
 	if not entry then
 		local billboard = make("BillboardGui", {
-			Parent = guiRoot(),
+			Parent = GUI_ROOT,
 			AlwaysOnTop = true,
 			LightInfluence = 0,
 			Size = UDim2.fromOffset(200, 30),
@@ -3454,7 +3168,7 @@ local function updateEsp(player)
 				})
 			),
 			highlight = make("Highlight", {
-				Parent = guiRoot(),
+				Parent = GUI_ROOT,
 				DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
 				FillColor = CONFIG.Accent,
 				OutlineColor = CONFIG.Accent,
@@ -3555,7 +3269,7 @@ addCommand({ "highlight", "hl" }, "[player]", function(args)
 	for _, player in targets do
 		if not highlighted[player] then
 			local highlight = make("Highlight", {
-				Parent = guiRoot(),
+				Parent = GUI_ROOT,
 				FillColor = CONFIG.Accent,
 				OutlineColor = CONFIG.Accent,
 				FillTransparency = 0.7,
@@ -4742,7 +4456,7 @@ local function setupOverheadTitle()
 		MaxDistance = TITLE.MaxDistance,
 		LightInfluence = 0,
 		ResetOnSpawn = false,
-		Parent = guiRoot(),
+		Parent = GUI_ROOT,
 	})
 	onUnload(function()
 		gui:Destroy()
