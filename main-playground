@@ -1141,6 +1141,7 @@ local HAT_ID = "121091140513927"
 
 local GameConfig = {
 	FOV = 300,
+	MobileFOV = 150,
 	HitPart = "Head",
 	BulletSpeed = 5000,
 	HealBelow = 30,
@@ -2114,6 +2115,10 @@ local function setupBloodyPlayground()
 		return UserInputService:GetMouseLocation()
 	end
 
+	local function getFov()
+		return touchOnly() and GameConfig.MobileFOV or GameConfig.FOV
+	end
+
 	local circleGui = make("ScreenGui", {
 		Name = randomString(),
 		ResetOnSpawn = false,
@@ -2128,7 +2133,7 @@ local function setupBloodyPlayground()
 	local circle = make("Frame", {
 		Parent = circleGui,
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Size = UDim2.fromOffset(GameConfig.FOV * 2, GameConfig.FOV * 2),
+		Size = UDim2.fromOffset(getFov() * 2, getFov() * 2),
 		BackgroundTransparency = 1,
 		Visible = silentAimOn,
 	})
@@ -2189,7 +2194,7 @@ local function setupBloodyPlayground()
 	end
 
 	local function getClosestTarget()
-		local closest, shortest = nil, GameConfig.FOV
+		local closest, shortest = nil, getFov()
 		local aimPoint = getAimPoint()
 		local camera = workspace.CurrentCamera
 		for _, part in aimMode == "npc" and getNpcParts() or getPlayerParts() do
