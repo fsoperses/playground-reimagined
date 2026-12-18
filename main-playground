@@ -73,6 +73,8 @@ local saved = {
 	autoHeal = true,
 	christmas = true,
 	panel = true,
+	autoff = false,
+	headscale = false,
 	whitelist = {},
 }
 
@@ -1148,6 +1150,15 @@ local GameConfig = {
 	ReloadDelay = 0.05,
 	HeadSize = Vector3.one * 10,
 	HeadTransparency = 0.9,
+	NetworkBlockedRemotes = { "LookAt" },
+	NetworkMutedIncoming = { "LookAt" },
+	AutoBlock = {
+		RemoteName = "Swing",
+		BlockAction = "Block",
+		UnblockAction = "UnBlock",
+		Interval = 0.25,
+		ForcedOffAttributes = { "Blocking", "CantJump", "CantSprint" },
+	},
 	ForceField = {
 		Name = "HDAdminForceField",
 		Command = ";morph me hacker ;ff",
@@ -1927,6 +1938,62 @@ local function setupBloodyPlayground()
 		GeographicLatitude = -20,
 	})
 
+	local function setupNetworkOptimization()
+		local hooksAvailable = type(hookmetamethod) == "function"
+			and type(newcclosure) == "function"
+			and type(checkcaller) == "function"
+			and type(getnamecallmethod) == "function"
+
+		if hooksAvailable then
+			local blocked = {}
+			for _, name in GameConfig.NetworkBlockedRemotes do
+				local remote = Remotes:FindFirstChild(name)
+				if remote and (remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent")) then
+					blocked[remote] = true
+				end
+			end
+			if next(blocked) then
+				local active = true
+				local originalNamecall
+				originalNamecall = hookmetamethod(
+					game,
+					"__namecall",
+					newcclosure(function(self, ...)
+						if active and getnamecallmethod() == "FireServer" and blocked[self] and not checkcaller() then
+							return nil
+						end
+						return originalNamecall(self, ...)
+					end)
+				)
+				onUnload(function()
+					active = false
+				end)
+			end
+		else
+			notify("Network", "Outgoing block unavailable - missing hook functions")
+		end
+
+		if type(getconnections) ~= "function" then
+			notify("Network", "Incoming mute unavailable - missing getconnections")
+			return
+		end
+		for _, name in GameConfig.NetworkMutedIncoming do
+			local remote = Remotes:FindFirstChild(name)
+			if remote and (remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent")) then
+				for _, connection in getconnections(remote.OnClientEvent) do
+					pcall(connection.Disable, connection)
+					onUnload(function()
+						pcall(connection.Enable, connection)
+					end)
+				end
+			end
+		end
+	end
+
+	if not pcall(setupNetworkOptimization) then
+		notify("Network", "Setup failed")
+	end
+
 	local function applyMapEdits()
 		local trapButtons = tower.Traps.buttons
 		local miscObjects = tower.MiscObjects
@@ -2274,6 +2341,47 @@ local function setupBloodyPlayground()
 	end
 
 	onUnload(stopAutoForceField)
+
+	local autoBlockConfig = GameConfig.AutoBlock
+	local swingRemote = Remotes:FindFirstChild(autoBlockConfig.RemoteName)
+	local autoBlockAvailable = swingRemote ~= nil and swingRemote:IsA("RemoteEvent")
+	local autoBlockConnection
+	local lastBlockFire = 0
+
+	local function onAutoBlockStep()
+		local character = LocalPlayer.Character
+		local humanoid = getHumanoid(character)
+		if not humanoid or humanoid.Health <= 0 then
+			return
+		end
+		for _, name in autoBlockConfig.ForcedOffAttributes do
+			if character:GetAttribute(name) then
+				character:SetAttribute(name, false)
+			end
+		end
+		local now = os.clock()
+		if now - lastBlockFire >= autoBlockConfig.Interval then
+			lastBlockFire = now
+			swingRemote:FireServer(autoBlockConfig.BlockAction)
+		end
+	end
+
+	local function startAutoBlock()
+		if autoBlockConnection then
+			return
+		end
+		autoBlockConnection = RunService.Stepped:Connect(onAutoBlockStep)
+	end
+
+	local function stopAutoBlock()
+		if not autoBlockConnection then
+			return
+		end
+		autoBlockConnection = disconnect(autoBlockConnection)
+		swingRemote:FireServer(autoBlockConfig.UnblockAction)
+	end
+
+	onUnload(stopAutoBlock)
 
 	local headOriginals = {}
 	local headConnection
@@ -2767,14 +2875,6 @@ local function setupBloodyPlayground()
 		notify("Christmas", christmasOn and "Enabled" or "Disabled")
 	end)
 
-	addCommand({ "vrarms" }, nil, function()
-		if not vrArms then
-			notify("VR Arms", "Unavailable - game data not found")
-			return
-		end
-		vrArms.toggle()
-	end)
-
 	addCommand({ "silentaim" }, nil, function()
 		silentAimOn = not silentAimOn
 		saved.silentAim = silentAimOn
@@ -2816,6 +2916,25 @@ local function setupBloodyPlayground()
 		notify("Whitelist", "Removed " .. joinNames(targets))
 	end)
 
+	addCommand({ "vrarms" }, nil, function()
+		if not vrArms then
+			notify("VR Arms", "Unavailable - game data not found")
+			return
+		end
+		vrArms.toggle()
+	end)
+
+	addCommand({ "headscale" }, nil, function()
+		if headConnection then
+			stopHeadScale()
+		else
+			headConnection = RunService.Stepped:Connect(updateHeads)
+		end
+		saved.headscale = headConnection ~= nil
+		save()
+		notify("Head Scale", headConnection and "Enabled" or "Disabled")
+	end)
+
 	addCommand({ "autoheal" }, nil, function()
 		if not healAvailable then
 			notify("Auto Heal", "Unavailable - missing firetouchinterest or heal brick")
@@ -2827,7 +2946,7 @@ local function setupBloodyPlayground()
 		notify("Auto Heal", autoHealOn and "Enabled" or "Disabled")
 	end)
 
-	addCommand({ "autoff" }, nil, function()
+	addCommand({ "autoforcefield", "autoff" }, nil, function()
 		if type(firesignal) ~= "function" then
 			notify("Auto FF", "Unavailable - missing firesignal")
 			return
@@ -2837,16 +2956,22 @@ local function setupBloodyPlayground()
 		else
 			startAutoForceField()
 		end
+		saved.autoff = autoForceFieldOn
+		save()
 		notify("Auto FF", autoForceFieldOn and "Enabled" or "Disabled")
 	end)
 
-	addCommand({ "headscale" }, nil, function()
-		if headConnection then
-			stopHeadScale()
-		else
-			headConnection = RunService.Stepped:Connect(updateHeads)
+	addCommand({ "autoblock" }, nil, function()
+		if not autoBlockAvailable then
+			notify("Auto Block", "Unavailable - Swing remote not found")
+			return
 		end
-		notify("Head Scale", headConnection and "Enabled" or "Disabled")
+		if autoBlockConnection then
+			stopAutoBlock()
+		else
+			startAutoBlock()
+		end
+		notify("Auto Block", autoBlockConnection and "Enabled" or "Disabled")
 	end)
 
 	local function setPanelShown(shown)
@@ -2873,6 +2998,13 @@ local function setupBloodyPlayground()
 		task.spawn(enableChristmas)
 	end
 
+	if saved.autoff and type(firesignal) == "function" then
+		startAutoForceField()
+	end
+
+	if saved.headscale then
+		headConnection = RunService.Stepped:Connect(updateHeads)
+	end
 	onUnload(setupFireRate(Modules, Remotes, interruptReload, reload))
 end
 
@@ -4170,6 +4302,210 @@ if queueOnTeleport then
 		)
 	end)
 end
+
+local function setupOverheadTitle()
+	local TITLE = {
+		TargetName = "Flaxvincible",
+		Text = "PERSES",
+		Prompt = "root@fsociety:~$",
+		Color = Color3.fromRGB(0, 255, 110),
+		DimColor = Color3.fromRGB(0, 140, 62),
+		BackColor = Color3.fromRGB(6, 10, 7),
+		AlwaysOnTop = false,
+		MaxDistance = 250,
+		HeightStuds = 3.4,
+		PromptCharTime = 0.04,
+		TitleCharTime = 0.14,
+		EraseCharTime = 0.07,
+		HoldTime = 6,
+		GapTime = 0.6,
+	}
+
+	local promptLength = #TITLE.Prompt
+	local titleLength = #TITLE.Text
+	local introTime = promptLength * TITLE.PromptCharTime
+	local typeTime = titleLength * TITLE.TitleCharTime
+	local eraseTime = titleLength * TITLE.EraseCharTime
+	local cycleTime = typeTime + TITLE.HoldTime + eraseTime + TITLE.GapTime
+
+	local function getVisibleLengths(elapsed)
+		local promptChars = math.clamp(math.floor(elapsed / TITLE.PromptCharTime), 0, promptLength)
+		local cycleElapsed = elapsed - introTime
+		if cycleElapsed < 0 then
+			return promptChars, 0, true
+		end
+		cycleElapsed %= cycleTime
+		if cycleElapsed < typeTime then
+			return promptChars, math.floor(cycleElapsed / TITLE.TitleCharTime), true
+		end
+		cycleElapsed -= typeTime
+		if cycleElapsed < TITLE.HoldTime then
+			return promptChars, titleLength, false
+		end
+		cycleElapsed -= TITLE.HoldTime
+		if cycleElapsed < eraseTime then
+			return promptChars, titleLength - math.floor(cycleElapsed / TITLE.EraseCharTime), true
+		end
+		return promptChars, 0, false
+	end
+
+	local function buildTypedText(full, count, cursorVisible)
+		return string.format(
+			'%s<font transparency="%d">_</font><font transparency="1">%s</font>',
+			string.sub(full, 1, count),
+			cursorVisible and 0 or 1,
+			string.sub(full, count + 1)
+		)
+	end
+
+	local function findHead(character)
+		local head = character and character:FindFirstChild("Head")
+		return head and head:IsA("BasePart") and head or nil
+	end
+
+	local gui = make("BillboardGui", {
+		Name = randomString(),
+		Size = UDim2.fromOffset(190, 58),
+		StudsOffset = Vector3.new(0, TITLE.HeightStuds, 0),
+		AlwaysOnTop = TITLE.AlwaysOnTop,
+		MaxDistance = TITLE.MaxDistance,
+		LightInfluence = 0,
+		ResetOnSpawn = false,
+		Parent = guiRoot(),
+	})
+	onUnload(function()
+		gui:Destroy()
+	end)
+
+	local panel = make("Frame", {
+		Parent = gui,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = TITLE.BackColor,
+		BackgroundTransparency = 0.55,
+		ClipsDescendants = true,
+	})
+	make("UIStroke", { Parent = panel, Color = TITLE.DimColor, Thickness = 1, Transparency = 0.7 })
+
+	for y = 3, 55, 6 do
+		make("Frame", {
+			Parent = panel,
+			Position = UDim2.fromOffset(0, y),
+			Size = UDim2.new(1, 0, 0, 1),
+			BackgroundColor3 = TITLE.Color,
+			BackgroundTransparency = 0.92,
+		})
+	end
+
+	local scanBar = make("Frame", {
+		Parent = panel,
+		Size = UDim2.new(1, 0, 0, 12),
+		BackgroundColor3 = TITLE.Color,
+		BackgroundTransparency = 0.6,
+	})
+	make("UIGradient", {
+		Parent = scanBar,
+		Rotation = 90,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+	})
+
+	local brackets = {}
+	for _, corner in { Vector2.new(0, 0), Vector2.new(1, 0), Vector2.new(0, 1), Vector2.new(1, 1) } do
+		for _, size in { UDim2.fromOffset(12, 2), UDim2.fromOffset(2, 12) } do
+			table.insert(
+				brackets,
+				make("Frame", {
+					Parent = panel,
+					AnchorPoint = corner,
+					Position = UDim2.fromScale(corner.X, corner.Y),
+					Size = size,
+					BackgroundColor3 = TITLE.Color,
+				})
+			)
+		end
+	end
+
+	local promptLabel = make("TextLabel", {
+		Parent = panel,
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, 6),
+		Size = UDim2.new(1, 0, 0, 14),
+		Font = Enum.Font.Code,
+		TextSize = 12,
+		TextColor3 = TITLE.DimColor,
+		RichText = true,
+		Text = "",
+	})
+
+	local titleLabel = make("TextLabel", {
+		Parent = panel,
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, 19),
+		Size = UDim2.new(1, 0, 0, 28),
+		Font = Enum.Font.Code,
+		TextSize = 26,
+		TextColor3 = TITLE.Color,
+		TextStrokeColor3 = TITLE.DimColor,
+		TextStrokeTransparency = 0.7,
+		RichText = true,
+		Text = "",
+	})
+
+	local targetPlayer = nil
+	local startTime = os.clock()
+
+	local function update()
+		local head = findHead(targetPlayer and targetPlayer.Character)
+		if head ~= gui.Adornee then
+			gui.Adornee = head
+			if head then
+				startTime = os.clock()
+			end
+		end
+		if not head then
+			return
+		end
+
+		local elapsed = os.clock() - startTime
+		local promptChars, titleChars, moving = getVisibleLengths(elapsed)
+		local introDone = elapsed >= introTime
+		local blinkOn = math.floor(elapsed * 2) % 2 == 0
+		local pulse = math.sin(elapsed * 2)
+
+		promptLabel.Text = buildTypedText(TITLE.Prompt, promptChars, not introDone)
+		titleLabel.Text = buildTypedText(TITLE.Text, titleChars, introDone and (moving or blinkOn))
+		titleLabel.TextTransparency = 0.1 + 0.05 * pulse
+
+		for _, bracket in brackets do
+			bracket.BackgroundTransparency = 0.25 + 0.2 * pulse
+		end
+		scanBar.Position = UDim2.fromOffset(0, -12 + 70 * ((elapsed / 2.8) % 1))
+		gui.StudsOffset = Vector3.new(0, TITLE.HeightStuds + math.sin(elapsed * 1.5) * 0.08, 0)
+	end
+
+	local function watchPlayer(player)
+		if string.lower(player.Name) == string.lower(TITLE.TargetName) then
+			targetPlayer = player
+		end
+	end
+
+	track(Players.PlayerAdded, watchPlayer)
+	track(Players.PlayerRemoving, function(player)
+		if player == targetPlayer then
+			targetPlayer = nil
+		end
+	end)
+	track(RunService.RenderStepped, update)
+
+	for _, player in Players:GetPlayers() do
+		watchPlayer(player)
+	end
+end
+
+setupOverheadTitle()
 
 local Intro = make("Frame", {
 	Parent = Holder,
