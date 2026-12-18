@@ -1168,6 +1168,7 @@ local GameConfig = {
 	},
 	FireInterval = 0.1,
 	StartReloadDelay = 0.25,
+	AimDistance = 2000,
 	AimHumanNames = {
 		["angrynilly"] = true,
 		["Homeless Man"] = true,
@@ -1201,6 +1202,7 @@ local GameConfig = {
 		WindupTime = 0.02,
 		StrikeTime = 0.05,
 		HoldTime = 0.02,
+		HoldFrames = 3,
 		RecoverTime = 0.1,
 		PunchArc = 0.35,
 		PunchRoll = math.rad(70),
@@ -1280,6 +1282,7 @@ local function setupVrArms(remotes, modules)
 		lastSend = 0,
 		lastPunch = 0,
 		lastGrab = 0,
+		frameTime = 1 / 60,
 		initSent = false,
 		bindToken = 0,
 	}
@@ -1308,7 +1311,7 @@ local function setupVrArms(remotes, modules)
 	local function punchExtension(elapsed)
 		local windupEnd = vrConfig.WindupTime
 		local strikeEnd = windupEnd + vrConfig.StrikeTime
-		local holdEnd = strikeEnd + vrConfig.HoldTime
+		local holdEnd = strikeEnd + math.max(vrConfig.HoldTime, state.frameTime * vrConfig.HoldFrames)
 		if elapsed < 0 or elapsed >= holdEnd + vrConfig.RecoverTime then
 			return 0
 		end
@@ -1417,7 +1420,7 @@ local function setupVrArms(remotes, modules)
 		state.nextHand = key == "Right" and "Left" or "Right"
 		state.punches[key] = now
 		local vector = workspace.CurrentCamera.CFrame.LookVector * vrConfig.PunchVectorLength
-		pcall(
+		local ok, err = pcall(
 			hitbox.start,
 			hitbox,
 			state.character,
@@ -1429,12 +1432,16 @@ local function setupVrArms(remotes, modules)
 			vector,
 			"Center"
 		)
+		if not ok then
+			notify("VR Arms", err)
+		end
 	end
 
-	local function onRender()
+	local function onRender(deltaTime)
 		if not state.character.Parent then
 			return
 		end
+		state.frameTime = math.min(deltaTime, 0.1)
 		if isBlocked() then
 			restoreJoints()
 			return
@@ -1546,11 +1553,11 @@ local function setupVrArms(remotes, modules)
 		unbindCharacter()
 	end
 
+	local pendingTaps = setmetatable({}, { __mode = "k" })
+
 	track(LocalPlayer.CharacterAdded, function(character)
 		task.spawn(bindCharacter, character)
 	end)
-	local pendingTaps = setmetatable({}, { __mode = "k" })
-
 	track(LocalPlayer.CharacterRemoving, function(character)
 		if character == state.character then
 			unbindCharacter()
@@ -1576,35 +1583,33 @@ local function setupVrArms(remotes, modules)
 			end
 		end
 	end)
-
-	if LocalPlayer.Character then
-		task.spawn(bindCharacter, LocalPlayer.Character)
-	end
-
 	track(UserInputService.InputEnded, function(input)
 		local tap = pendingTaps[input]
 		if not tap then
 			return
 		end
 		pendingTaps[input] = nil
-		local moved = (Vector2.new(input.Position.X, input.Position.Y) - Vector2.new(tap.position.X, tap.position.Y)).Magnitude
+		local moved = (input.Position - tap.position).Magnitude
 		if state.renderConnection and moved < CONFIG.TapSlopPixels and os.clock() - tap.time <= vrConfig.TapMaxTime then
 			startPunch()
 		end
 	end)
 
+	if LocalPlayer.Character then
+		task.spawn(bindCharacter, LocalPlayer.Character)
+	end
+
 	return { toggle = toggle, cleanup = cleanup }
 end
 
-local function setupFireRate(modules, remotes, interruptReload, reload)
-	if type(getconnections) ~= "function" then
-		notify("Fire Rate", "Unavailable - missing getconnections")
-		return function() end
+local function setupFireRate(modules, remotes, interruptReload, reload, getAimHit)
+	local hasConnections = type(getconnections) == "function"
+	if not hasConnections then
+		notify("Fire Rate", "C4, Airstrike and grenade rate need getconnections")
 	end
 
 	local interval = GameConfig.FireInterval
-	local mouse = LocalPlayer:GetMouse()
-	local held = false
+	local heldInput = nil
 	local restores = {}
 
 	local function restoreAll()
@@ -1639,6 +1644,10 @@ local function setupFireRate(modules, remotes, interruptReload, reload)
 			or input.KeyCode == Enum.KeyCode.ButtonR2
 	end
 
+	local function isHeld()
+		return heldInput ~= nil
+	end
+
 	local function canAct(tool)
 		local character = LocalPlayer.Character
 		local humanoid = getHumanoid(character)
@@ -1669,7 +1678,7 @@ local function setupFireRate(modules, remotes, interruptReload, reload)
 		local heartbeat = module.onHeartbeat
 		set(module, "onHeartbeat", function(state, deltaTime)
 			heartbeat(state, deltaTime)
-			if held and state.Equipped then
+			if isHeld() and state.Equipped then
 				action(state)
 			end
 		end)
@@ -1703,17 +1712,22 @@ local function setupFireRate(modules, remotes, interruptReload, reload)
 		)
 	end
 
+	local function isGrenadeHandler(handler)
+		local ok, source = pcall(debug.info, handler, "s")
+		return ok and type(source) == "string" and string.find(source, "FragGrenadeLogic") ~= nil
+	end
+
 	local function install()
 		local effects = modules.Fx.Weapons.Tools
 
 		connect(UserInputService.InputBegan, function(input, processed)
 			if isFireInput(input) and not processed then
-				held = true
+				heldInput = input
 			end
 		end)
 		connect(UserInputService.InputEnded, function(input)
-			if isFireInput(input) then
-				held = false
+			if input == heldInput then
+				heldInput = nil
 			end
 		end)
 
@@ -1733,7 +1747,7 @@ local function setupFireRate(modules, remotes, interruptReload, reload)
 			set(module, "onHeartbeat", function(state, deltaTime)
 				local tool = state.Tool
 				tool:SetAttribute("FireRate", interval)
-				local shooting = held
+				local shooting = isHeld()
 					and state.Equipped
 					and not state.Debounce
 					and canAct(tool)
@@ -1743,7 +1757,7 @@ local function setupFireRate(modules, remotes, interruptReload, reload)
 					interruptReload(tool)
 				end
 				heartbeat(state, deltaTime)
-				if held and state.Equipped then
+				if isHeld() and state.Equipped then
 					module.onActivate(state)
 				end
 				if shooting then
@@ -1791,7 +1805,7 @@ local function setupFireRate(modules, remotes, interruptReload, reload)
 						velocity = throwable.velocity,
 						bullet = ReplicatedStorage.Models.Bullets[name],
 						origin = origin,
-						direction = (mouse.Hit.Position - origin).Unit,
+						direction = (getAimHit() - origin).Unit,
 					}
 					if throwable.windup then
 						remotes.Fire:FireServer(state.Tool, "Throw Start")
@@ -1802,6 +1816,10 @@ local function setupFireRate(modules, remotes, interruptReload, reload)
 					remotes.Fire:FireServer(state.Tool, "Throw", payload)
 				end)
 			)
+		end
+
+		if not hasConnections then
+			return
 		end
 
 		skipThrowAnimation(getWeapon("C4"), "C4 Throw", function(state)
@@ -1825,7 +1843,7 @@ local function setupFireRate(modules, remotes, interruptReload, reload)
 			if not takenOver[tool] then
 				for _, connection in getconnections(tool.Activated) do
 					local handler = connection.Function
-					if type(handler) == "function" and string.find(debug.info(handler, "s"), "FragGrenadeLogic") then
+					if type(handler) == "function" and isGrenadeHandler(handler) then
 						connection:Disable()
 						table.insert(restores, function()
 							connection:Enable()
@@ -1842,14 +1860,14 @@ local function setupFireRate(modules, remotes, interruptReload, reload)
 			local body = model and model:FindFirstChild("BodyAttach")
 			if body and canAct(tool) and hasAmmo(tool, "CurrentAmmo") then
 				interruptReload(tool)
-				remotes.Fire:FireServer(tool, "Throw", { direction = mouse.Hit.Position, origin = body.Position })
+				remotes.Fire:FireServer(tool, "Throw", { direction = getAimHit(), origin = body.Position })
 				task.defer(reload)
 			end
 		end)
 
 		connect(RunService.Heartbeat, function()
 			local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Frag Grenade")
-			if tool and tool:IsA("Tool") and takeOverGrenade(tool) and held then
+			if tool and tool:IsA("Tool") and takeOverGrenade(tool) and isHeld() then
 				throwGrenade(tool)
 			end
 		end)
@@ -2113,6 +2131,16 @@ local function setupBloodyPlayground()
 			return touchPoint or workspace.CurrentCamera.ViewportSize / 2
 		end
 		return UserInputService:GetMouseLocation()
+	end
+
+	local function getAimHit()
+		local point = getAimPoint()
+		local ray = workspace.CurrentCamera:ViewportPointToRay(point.X, point.Y)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { LocalPlayer.Character }
+		local result = workspace:Raycast(ray.Origin, ray.Direction * GameConfig.AimDistance, params)
+		return result and result.Position or ray.Origin + ray.Direction * GameConfig.AimDistance
 	end
 
 	local function getFov()
@@ -2968,6 +2996,8 @@ local function setupBloodyPlayground()
 		vrArms.toggle()
 	end)
 
+	addCommand({ "detonatec4", "c4" }, nil, detonateC4)
+
 	addCommand({ "headscale" }, nil, function()
 		if headConnection then
 			stopHeadScale()
@@ -3049,7 +3079,7 @@ local function setupBloodyPlayground()
 	if saved.headscale then
 		headConnection = RunService.Stepped:Connect(updateHeads)
 	end
-	onUnload(setupFireRate(Modules, Remotes, interruptReload, reload))
+	onUnload(setupFireRate(Modules, Remotes, interruptReload, reload, getAimHit))
 end
 
 if game.PlaceId == BLOODY_PLAYGROUND_PLACE_ID then
@@ -4173,10 +4203,27 @@ track(Cmdbar.FocusLost, function(enterPressed)
 end)
 
 local SHIFTED = {
-	["!"] = "1", ["@"] = "2", ["#"] = "3", ["$"] = "4", ["%"] = "5",
-	["^"] = "6", ["&"] = "7", ["*"] = "8", ["("] = "9", [")"] = "0",
-	["_"] = "-", ["+"] = "=", ["~"] = "`", ["{"] = "[", ["}"] = "]",
-	["|"] = "\\", [":"] = ";", ['"'] = "'", ["<"] = ",", [">"] = ".", ["?"] = "/",
+	["!"] = "1",
+	["@"] = "2",
+	["#"] = "3",
+	["$"] = "4",
+	["%"] = "5",
+	["^"] = "6",
+	["&"] = "7",
+	["*"] = "8",
+	["("] = "9",
+	[")"] = "0",
+	["_"] = "-",
+	["+"] = "=",
+	["~"] = "`",
+	["{"] = "[",
+	["}"] = "]",
+	["|"] = "\\",
+	[":"] = ";",
+	['"'] = "'",
+	["<"] = ",",
+	[">"] = ".",
+	["?"] = "/",
 }
 
 local function isPrefixKey(code)
