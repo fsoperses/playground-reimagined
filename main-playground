@@ -1189,6 +1189,7 @@ local GameConfig = {
 		MeleeTools = { "Combat", "Uber Combat" },
 		ToggleKey = Enum.KeyCode.RightBracket,
 		GrabKey = Enum.KeyCode.E,
+		TapMaxTime = 0.3,
 		PunchInput = Enum.UserInputType.MouseButton1,
 		SendInterval = 0.016,
 		MaxReach = 5.8,
@@ -1547,6 +1548,8 @@ local function setupVrArms(remotes, modules)
 	track(LocalPlayer.CharacterAdded, function(character)
 		task.spawn(bindCharacter, character)
 	end)
+	local pendingTaps = setmetatable({}, { __mode = "k" })
+
 	track(LocalPlayer.CharacterRemoving, function(character)
 		if character == state.character then
 			unbindCharacter()
@@ -1562,6 +1565,8 @@ local function setupVrArms(remotes, modules)
 			if state.renderConnection then
 				startPunch()
 			end
+		elseif input.UserInputType == Enum.UserInputType.Touch then
+			pendingTaps[input] = { position = input.Position, time = os.clock() }
 		elseif swingRemote and state.renderConnection and input.KeyCode == vrConfig.GrabKey then
 			local now = os.clock()
 			if now - state.lastGrab >= vrConfig.GrabCooldown then
@@ -1574,6 +1579,18 @@ local function setupVrArms(remotes, modules)
 	if LocalPlayer.Character then
 		task.spawn(bindCharacter, LocalPlayer.Character)
 	end
+
+	track(UserInputService.InputEnded, function(input)
+		local tap = pendingTaps[input]
+		if not tap then
+			return
+		end
+		pendingTaps[input] = nil
+		local moved = (Vector2.new(input.Position.X, input.Position.Y) - Vector2.new(tap.position.X, tap.position.Y)).Magnitude
+		if state.renderConnection and moved < CONFIG.TapSlopPixels and os.clock() - tap.time <= vrConfig.TapMaxTime then
+			startPunch()
+		end
+	end)
 
 	return { toggle = toggle, cleanup = cleanup }
 end
@@ -2064,9 +2081,35 @@ local function setupBloodyPlayground()
 		makePromptInstant(instance)
 	end
 
+	local touchPoint = nil
+	local activeTouch = nil
+
+	local function updateTouchPoint(input)
+		touchPoint = Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+	end
+
+	track(UserInputService.InputBegan, function(input, processed)
+		if input.UserInputType == Enum.UserInputType.Touch and not processed then
+			activeTouch = input
+			updateTouchPoint(input)
+		end
+	end)
+
+	track(UserInputService.InputChanged, function(input)
+		if input == activeTouch then
+			updateTouchPoint(input)
+		end
+	end)
+
+	track(UserInputService.InputEnded, function(input)
+		if input == activeTouch then
+			activeTouch = nil
+		end
+	end)
+
 	local function getAimPoint()
 		if touchOnly() then
-			return workspace.CurrentCamera.ViewportSize / 2
+			return touchPoint or workspace.CurrentCamera.ViewportSize / 2
 		end
 		return UserInputService:GetMouseLocation()
 	end
@@ -2864,7 +2907,7 @@ local function setupBloodyPlayground()
 		end
 	end)
 
-	addCommand({ "christmas" }, nil, function()
+	addCommand({ "christmas", "xmas" }, nil, function()
 		if christmasOn then
 			disableChristmas()
 		else
@@ -2875,19 +2918,15 @@ local function setupBloodyPlayground()
 		notify("Christmas", christmasOn and "Enabled" or "Disabled")
 	end)
 
-	addCommand({ "silentaim" }, nil, function()
+	addCommand({ "silentaim", "saim" }, nil, function()
 		silentAimOn = not silentAimOn
 		saved.silentAim = silentAimOn
 		save()
 		notify("Silent Aim", silentAimOn and "Enabled" or "Disabled")
 	end)
 
-	addCommand({ "playeraim" }, nil, function()
-		setAimMode("player")
-	end)
-
-	addCommand({ "npcaim" }, nil, function()
-		setAimMode("npc")
+	addCommand({ "aimtoggle", "aimt" }, nil, function()
+		setAimMode(aimMode == "npc" and "player" or "npc")
 	end)
 
 	addCommand({ "whitelist", "wl" }, "[player]", function(args)
@@ -2916,7 +2955,7 @@ local function setupBloodyPlayground()
 		notify("Whitelist", "Removed " .. joinNames(targets))
 	end)
 
-	addCommand({ "vrarms" }, nil, function()
+	addCommand({ "vrarms", "vr" }, nil, function()
 		if not vrArms then
 			notify("VR Arms", "Unavailable - game data not found")
 			return
