@@ -1192,6 +1192,7 @@ local GameConfig = {
 		TextBoxPath = { "HDAdminGUIs", "CmdBar", "SearchFrame", "TextBox" },
 	},
 	FireInterval = 0.1,
+	TouchFireMinX = 0.5,
 	StartReloadDelay = 0.25,
 	AimDistance = 2000,
 	AimHumanNames = {
@@ -1648,6 +1649,9 @@ local function setupFireRate(modules, remotes, interruptReload, reload, getAimHi
 	end
 
 	local function isFireInput(input)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			return input.Position.X >= workspace.CurrentCamera.ViewportSize.X * GameConfig.TouchFireMinX
+		end
 		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.KeyCode == Enum.KeyCode.ButtonR2
 	end
 
