@@ -2638,6 +2638,18 @@ local function setupBloodyPlayground()
 		desyncToggle.set(false)
 	end)
 
+	local function detonateC4()
+		if not FireRemote:IsA("RemoteEvent") then
+			return
+		end
+		local character = LocalPlayer.Character
+		local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+		local tool = (character and character:FindFirstChild("C4")) or (backpack and backpack:FindFirstChild("C4"))
+		if tool and tool:IsA("Tool") then
+			FireRemote:FireServer(tool, "Detonate")
+		end
+	end
+
 	local teleportByKey = {}
 	for _, place in GameConfig.Teleports do
 		teleportByKey[place.key] = place.position
@@ -2652,6 +2664,8 @@ local function setupBloodyPlayground()
 			setAimMode(aimMode == "npc" and "player" or "npc")
 		elseif key == Enum.KeyCode.X then
 			setDesync(not desyncEnabled)
+		elseif key == Enum.KeyCode.T then
+			detonateC4()
 		elseif teleportByKey[key] then
 			local ctrlHeld = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
 				or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
