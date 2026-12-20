@@ -2107,6 +2107,19 @@ local function setupBloodyPlayground()
 	end
 
 	track(workspace.DescendantAdded, makePromptInstant)
+	local function removeMask(instance)
+		if instance.Name == "Mask" then
+			instance:Destroy()
+		end
+	end
+
+	local humansFolder = workspace:WaitForChild("Humans", 10)
+	if humansFolder then
+		track(humansFolder.DescendantAdded, removeMask)
+		for _, instance in humansFolder:GetDescendants() do
+			removeMask(instance)
+		end
+	end
 	for _, instance in workspace:GetDescendants() do
 		makePromptInstant(instance)
 	end
