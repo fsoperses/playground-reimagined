@@ -1193,6 +1193,9 @@ local GameConfig = {
 	},
 	FireInterval = 0.1,
 	TouchFireMinX = 0.5,
+	TouchHoldDelay = 0.2,
+	TouchSlopPixels = 12,
+	TouchTapPulse = 0.1,
 	StartReloadDelay = 0.25,
 	AimDistance = 2000,
 	AimHumanNames = {
@@ -1621,6 +1624,12 @@ local function setupFireRate(modules, remotes, interruptReload, reload, getAimHi
 	local interval = GameConfig.FireInterval
 	local heldInput = nil
 	local restores = {}
+	local pendingTouch = nil
+	local pendingStart = Vector3.zero
+
+	local function isDrag(input)
+		return (input.Position - pendingStart).Magnitude > GameConfig.TouchSlopPixels
+	end
 
 	local function restoreAll()
 		for index = #restores, 1, -1 do
@@ -1732,14 +1741,45 @@ local function setupFireRate(modules, remotes, interruptReload, reload, getAimHi
 		local effects = modules.Fx.Weapons.Tools
 
 		connect(UserInputService.InputBegan, function(input, processed)
-			if isFireInput(input) and not processed then
+			if processed or not isFireInput(input) then
+				return
+			end
+			if input.UserInputType ~= Enum.UserInputType.Touch then
 				heldInput = input
+				return
+			end
+			pendingTouch = input
+			pendingStart = input.Position
+			task.delay(GameConfig.TouchHoldDelay, function()
+				if pendingTouch == input then
+					pendingTouch = nil
+					heldInput = input
+				end
+			end)
+		end)
+		connect(UserInputService.InputChanged, function(input)
+			if input == pendingTouch and isDrag(input) then
+				pendingTouch = nil
 			end
 		end)
 		connect(UserInputService.InputEnded, function(input)
-			if input == heldInput then
+			if input == pendingTouch then
+				pendingTouch = nil
+				if not isDrag(input) then
+					heldInput = input
+					task.delay(GameConfig.TouchTapPulse, function()
+						if heldInput == input then
+							heldInput = nil
+						end
+					end)
+				end
+			elseif input == heldInput then
 				heldInput = nil
 			end
+		end)
+		table.insert(restores, function()
+			pendingTouch = nil
+			heldInput = nil
 		end)
 
 		local railgun = require(effects.Railgun.Config).Gameplay
@@ -2107,17 +2147,45 @@ local function setupBloodyPlayground()
 	end
 
 	track(workspace.DescendantAdded, makePromptInstant)
-	local function removeMask(instance)
-		if instance.Name == "Mask" then
-			instance:Destroy()
+	local maskWatchers = {}
+
+	local function removeMask(character, child)
+		if child.Name ~= "Mask" or not child:IsA("Accoutrement") then
+			return
+		end
+		local owner = Players:GetPlayerFromCharacter(character) or Players:FindFirstChild(character.Name)
+		if owner and owner ~= LocalPlayer then
+			task.defer(child.Destroy, child)
 		end
 	end
 
+	local function watchMasks(character)
+		if not character:IsA("Model") or maskWatchers[character] then
+			return
+		end
+		maskWatchers[character] = character.ChildAdded:Connect(function(child)
+			removeMask(character, child)
+		end)
+		for _, child in character:GetChildren() do
+			removeMask(character, child)
+		end
+	end
+
+	local function unwatchMasks(character)
+		maskWatchers[character] = disconnect(maskWatchers[character])
+	end
+
+	onUnload(function()
+		for character in maskWatchers do
+			unwatchMasks(character)
+		end
+	end)
 	local humansFolder = workspace:WaitForChild("Humans", 10)
 	if humansFolder then
-		track(humansFolder.DescendantAdded, removeMask)
-		for _, instance in humansFolder:GetDescendants() do
-			removeMask(instance)
+		track(humansFolder.ChildAdded, watchMasks)
+		track(humansFolder.ChildRemoved, unwatchMasks)
+		for _, character in humansFolder:GetChildren() do
+			watchMasks(character)
 		end
 	end
 	for _, instance in workspace:GetDescendants() do
