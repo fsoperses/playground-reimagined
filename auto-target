@@ -15,23 +15,24 @@ local CONFIG = {
 	PelletSpeed = 2000,
 	PelletsPerShot = 8,
 	HeadDamage = 15,
-	FireInterval = 0.1,
+	FireInterval = 0.15,
 	BackstabOffset = 1.2,
 	ProtectedReserve = 4,
 
 	AmmoAttribute = "CurrentAmmo",
-	MaxAmmoAttribute = "MaxAmmo",
-	FallbackMaxAmmo = 8,
-	ReloadDelay = 0.05,
-	StartReloadDelay = 0.25,
 
-	PickupSettle = 0.3,
-	PickupRetry = 0.5,
-	PickupTimeout = 10,
-	PickupCooldown = 2,
+	PickupSettle = 0.15,
+	PickupRetry = 0.1,
+	PickupTimeout = 6,
+	PickupCooldown = 1,
 
-	TeleportPosition = Vector3.new(671, 2347, 464),
-	TeleportTolerance = 5,
+	TeleportPosition = Vector3.new(6184, 77399, 956),
+	TeleportSettle = 0.7,
+	OrbitRadius = 3000,
+	OrbitSpeed = 30,
+
+	RangeCap = 10000,
+	BulletSpeedMultiplier = 5,
 }
 
 local OFF_COLOR = Color3.fromRGB(45, 45, 52)
@@ -52,7 +53,7 @@ local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 
 if game.GameId ~= CONFIG.GameId then
-	return warn("[HitTest] wrong game")
+	return
 end
 
 local env = type(getgenv) == "function" and getgenv() or _G
@@ -62,13 +63,12 @@ end
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes", 15)
 local Fire = Remotes and Remotes:WaitForChild("Fire", 15)
-local Reload = Remotes and Remotes:WaitForChild("Reload", 15)
 local Models = ReplicatedStorage:WaitForChild("Models", 15)
 local Bullets = Models and Models:WaitForChild("Bullets", 15)
 local Bullet = Bullets and Bullets:WaitForChild(CONFIG.BulletName, 15)
 
-if not (Fire and Fire:IsA("RemoteEvent") and Reload and Reload:IsA("RemoteFunction") and Bullet) then
-	return warn("[HitTest] game remotes or bullet model not found")
+if not (Fire and Fire:IsA("RemoteEvent") and Bullet) then
+	return
 end
 
 local excluded = {}
@@ -78,11 +78,29 @@ end
 
 local running = true
 local enabled = false
+local orbitAngle = 0
+local orbitAnchor = nil
+local orbitAnchorRoot = nil
+local orbitReadyAt = 0
+local weaponPrompt = nil
+local viewing = nil
 local selected = {}
 local rows = {}
 local connections = {}
 local lastTargeted = setmetatable({}, { __mode = "k" })
-local nextShot, nextShell, nextStartReload = 0, 0, 0
+local nextShot = 0
+
+local getgcFn = type(getgc) == "function" and getgc or nil
+local canPickUp = type(fireproximityprompt) == "function"
+local handlerPatch = {
+	module = nil,
+	originalNew = nil,
+	wrappedNew = nil,
+	originalBullet = nil,
+	wrappedBullet = nil,
+	originals = setmetatable({}, { __mode = "k" }),
+	scanThread = nil,
+}
 
 local whitelist = {}
 local canSave = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
@@ -123,6 +141,122 @@ end
 
 loadWhitelist()
 
+local function isPositiveNumber(value)
+	return type(value) == "number" and value == value and value > 0 and value < math.huge
+end
+
+local function patchBehavior(behavior)
+	if type(behavior) ~= "table" then
+		return
+	end
+	local current = rawget(behavior, "MaxDistance")
+	if type(current) ~= "number" or rawget(behavior, "CosmeticBulletContainer") == nil then
+		return
+	end
+	if handlerPatch.originals[behavior] == nil then
+		handlerPatch.originals[behavior] = current
+	end
+	if current ~= CONFIG.RangeCap then
+		behavior.MaxDistance = CONFIG.RangeCap
+	end
+end
+
+local function scanExisting()
+	if not getgcFn then
+		return
+	end
+	local ok, objects = pcall(getgcFn, true)
+	if not ok or type(objects) ~= "table" then
+		return
+	end
+	for _, object in ipairs(objects) do
+		if type(object) == "table" then
+			pcall(patchBehavior, object)
+		end
+	end
+end
+
+local function installHandlerPatch()
+	if not (isPositiveNumber(CONFIG.RangeCap) and isPositiveNumber(CONFIG.BulletSpeedMultiplier)) then
+		return
+	end
+	local modules = ReplicatedStorage:WaitForChild("Modules", 15)
+	local handlerScript = modules and modules:WaitForChild("BulletHandler", 15)
+	if not (handlerScript and running) then
+		return
+	end
+	local ok, handler = pcall(require, handlerScript)
+	if not ok or type(handler) ~= "table" or type(handler.new) ~= "function" then
+		return
+	end
+
+	handlerPatch.module = handler
+	handlerPatch.originalNew = handler.new
+	handlerPatch.wrappedNew = function(...)
+		local object = handlerPatch.originalNew(...)
+		pcall(function()
+			patchBehavior(object.Behaviour)
+		end)
+		return object
+	end
+	scanExisting()
+
+	local replaced = pcall(function()
+		handler.new = handlerPatch.wrappedNew
+	end)
+	if not (replaced and handler.new == handlerPatch.wrappedNew) then
+		handlerPatch.wrappedNew = nil
+		if getgcFn then
+			handlerPatch.scanThread = task.spawn(function()
+				while running do
+					task.wait(1)
+					scanExisting()
+				end
+			end)
+		end
+	end
+
+	if type(handler.bullet) ~= "function" then
+		return
+	end
+	handlerPatch.originalBullet = handler.bullet
+	handlerPatch.wrappedBullet = function(self, data)
+		if type(data) ~= "table" or type(data.velocity) ~= "number" then
+			return handlerPatch.originalBullet(self, data)
+		end
+		local scaled = table.clone(data)
+		scaled.velocity = data.velocity * CONFIG.BulletSpeedMultiplier
+		return handlerPatch.originalBullet(self, scaled)
+	end
+	pcall(function()
+		handler.bullet = handlerPatch.wrappedBullet
+	end)
+end
+
+local function removeHandlerPatch()
+	if handlerPatch.scanThread then
+		task.cancel(handlerPatch.scanThread)
+		handlerPatch.scanThread = nil
+	end
+	local handler = handlerPatch.module
+	if handler and handlerPatch.wrappedNew and handler.new == handlerPatch.wrappedNew then
+		pcall(function()
+			handler.new = handlerPatch.originalNew
+		end)
+	end
+	if handler and handlerPatch.wrappedBullet and handler.bullet == handlerPatch.wrappedBullet then
+		pcall(function()
+			handler.bullet = handlerPatch.originalBullet
+		end)
+	end
+	for behavior, original in pairs(handlerPatch.originals) do
+		pcall(function()
+			behavior.MaxDistance = original
+		end)
+	end
+	table.clear(handlerPatch.originals)
+end
+
 local function getTool(container)
 	if container then
 		for _, child in ipairs(container:GetChildren()) do
@@ -136,6 +270,14 @@ end
 
 local function hasTool()
 	return getTool(LocalPlayer.Character) or getTool(LocalPlayer:FindFirstChildOfClass("Backpack"))
+end
+
+local function releaseRoot()
+	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if root then
+		root.Anchored = false
+	end
 end
 
 local function equipTool()
@@ -197,17 +339,25 @@ end
 
 local function getShotOrigin()
 	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		return nil
+	end
+	local origin = root.Position
 	for _, child in ipairs(character:GetChildren()) do
 		if child:IsA("Model") and child.Name == CONFIG.ToolName then
 			local base = child:FindFirstChild("Base")
 			local firepoint = base and base:FindFirstChild("Firepoint")
 			if firepoint and firepoint:IsA("Attachment") then
-				return firepoint.WorldPosition
+				origin = firepoint.WorldPosition
+				break
 			end
 		end
 	end
-	local head = character:FindFirstChild("Head")
-	return head and head.Position
+	if orbitAnchor and orbitAnchorRoot == root then
+		return orbitAnchor + (origin - root.Position)
+	end
+	return origin
 end
 
 local function sendShot(tool, origin, head)
@@ -232,46 +382,6 @@ local function sendHit(tool, head)
 	})
 end
 
-local function invokeReload(tool, action)
-	task.spawn(pcall, Reload.InvokeServer, Reload, tool, action)
-end
-
-local function reload(tool)
-	local character = LocalPlayer.Character
-	local ammo = tool:GetAttribute(CONFIG.AmmoAttribute)
-	local now = os.clock()
-	if not character or type(ammo) ~= "number" or now < nextShell then
-		return
-	end
-	nextShell = now + CONFIG.ReloadDelay
-
-	local maxAmmo = tool:GetAttribute(CONFIG.MaxAmmoAttribute)
-	if type(maxAmmo) ~= "number" then
-		maxAmmo = CONFIG.FallbackMaxAmmo
-	end
-	local reloading = character:GetAttribute("Reloading")
-	if ammo >= maxAmmo then
-		if reloading then
-			invokeReload(tool, "Stop Reload")
-		end
-		return
-	end
-	if not reloading and now >= nextStartReload then
-		nextStartReload = now + CONFIG.StartReloadDelay
-		invokeReload(tool, "Start Reload")
-	end
-	for _ = 1, maxAmmo - ammo do
-		invokeReload(tool, "New Shell")
-		invokeReload(tool, "Insert Shell")
-	end
-end
-
-local function interruptReload(tool)
-	invokeReload(tool, "Stop Reload")
-	LocalPlayer.Character:SetAttribute("Reloading", false)
-	nextShell, nextStartReload = 0, 0
-end
-
 local function step()
 	if not enabled then
 		return "off"
@@ -287,9 +397,8 @@ local function step()
 	if not (root and humanoid and humanoid.Health > 0) then
 		return "waiting for respawn"
 	end
-	if (root.Position - CONFIG.TeleportPosition).Magnitude > CONFIG.TeleportTolerance then
-		root.CFrame = CFrame.new(CONFIG.TeleportPosition)
-		root.AssemblyLinearVelocity = Vector3.zero
+	if not orbitAnchor then
+		return nil
 	end
 
 	local tool = equipTool()
@@ -303,20 +412,16 @@ local function step()
 
 	local now = os.clock()
 	if ammo <= 0 or now < nextShot then
-		reload(tool)
 		return nil
 	end
 	local first = targets[1]
 	if not first then
-		reload(tool)
 		return "targets dead or spawning"
 	end
 	if first.protected and ammo <= CONFIG.ProtectedReserve then
-		reload(tool)
 		return "holding ammo for ForceField"
 	end
 
-	interruptReload(tool)
 	local origin = getShotOrigin()
 	if not origin then
 		return "no shot origin"
@@ -342,31 +447,47 @@ local function step()
 	for _ = 1, pellets do
 		sendHit(tool, first.head)
 	end
-	task.defer(reload, tool)
 	return "shooting"
 end
 
-local function pickUpTool()
-	local map = workspace:WaitForChild("Map", 10)
-	local weaponTables = map and map:WaitForChild("Weapon Tables", 10)
-	local weapon = weaponTables and weaponTables:WaitForChild(CONFIG.ToolName, 10)
-	local base = weapon and weapon:WaitForChild("Base", 10)
-	local prompt = base and base:WaitForChild("ProximityPrompt", 10)
+local function findWeaponPrompt()
+	if weaponPrompt and weaponPrompt.Parent then
+		return weaponPrompt
+	end
+	local map = workspace:FindFirstChild("Map")
+	local weaponTables = map and map:FindFirstChild("Weapon Tables")
+	local weapon = weaponTables and weaponTables:FindFirstChild(CONFIG.ToolName)
+	local base = weapon and weapon:FindFirstChild("Base")
+	local prompt = base and base:FindFirstChild("ProximityPrompt")
+	if prompt and prompt:IsA("ProximityPrompt") and base:IsA("BasePart") then
+		weaponPrompt = prompt
+		return prompt
+	end
+	return nil
+end
+
+local function pickUpTool(prompt)
+	local base = prompt.Parent
 	local character = LocalPlayer.Character
-	local root = character and character:WaitForChild("HumanoidRootPart", 10)
-	local humanoid = character and character:WaitForChild("Humanoid", 10)
-	if not (prompt and root and humanoid and humanoid.Health > 0) then
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not (root and humanoid and humanoid.Health > 0) then
 		return
 	end
 
-	root.CFrame = CFrame.new(base.Position + Vector3.new(0, 2.5, 0))
-	root.AssemblyLinearVelocity = Vector3.zero
-	task.wait(CONFIG.PickupSettle)
 	prompt.HoldDuration = 0
 	prompt.RequiresLineOfSight = false
+	root.Anchored = false
 
 	local deadline = os.clock() + CONFIG.PickupTimeout
+	local settled = false
 	while running and enabled and character.Parent and humanoid.Health > 0 and not hasTool() and os.clock() < deadline do
+		root.CFrame = base.CFrame + Vector3.new(0, 2.5, 0)
+		root.AssemblyLinearVelocity = Vector3.zero
+		if not settled then
+			settled = true
+			task.wait(CONFIG.PickupSettle)
+		end
 		fireproximityprompt(prompt)
 		task.wait(CONFIG.PickupRetry)
 	end
@@ -429,8 +550,6 @@ local playerList = make("ScrollingFrame", body, {
 })
 make("UIListLayout", playerList, { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.Name })
 local statusLabel = makeLabel("TextLabel", body, "off", UDim2.new(0, 0, 1, -26), UDim2.new(1, 0, 0, 26))
-
-local viewing = nil
 
 local function getHumanoid(player)
 	local character = player.Character
@@ -527,10 +646,45 @@ connect(RunService.RenderStepped, function()
 	end
 end)
 
+connect(RunService.Heartbeat, function(deltaTime)
+	if not enabled or not hasTool() then
+		return
+	end
+	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		return
+	end
+	if orbitAnchorRoot ~= root then
+		orbitAnchorRoot = root
+		orbitAnchor = nil
+		root.Anchored = false
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.CFrame = CFrame.new(CONFIG.TeleportPosition)
+		orbitReadyAt = os.clock() + CONFIG.TeleportSettle
+		return
+	end
+	if not orbitAnchor then
+		if os.clock() < orbitReadyAt then
+			return
+		end
+		orbitAnchor = root.Position
+	end
+	orbitAngle = (orbitAngle + CONFIG.OrbitSpeed * deltaTime) % (math.pi * 2)
+	local offset = Vector3.new(math.cos(orbitAngle), 0, math.sin(orbitAngle)) * CONFIG.OrbitRadius
+	root.Anchored = true
+	root.CFrame = CFrame.new(CONFIG.TeleportPosition + offset)
+end)
+
 local function toggle()
 	enabled = not enabled
 	toggleButton.Text = enabled and "Kill: ON" or "Kill: OFF"
 	toggleButton.BackgroundColor3 = enabled and ON_COLOR or OFF_COLOR
+	if not enabled then
+		releaseRoot()
+		orbitAnchor = nil
+		orbitAnchorRoot = nil
+	end
 end
 
 local function toggleCollapsed()
@@ -597,18 +751,26 @@ env.HitTestCleanup = function()
 	for _, connection in ipairs(connections) do
 		connection:Disconnect()
 	end
+	removeHandlerPatch()
+	releaseRoot()
 	setViewing(nil)
+	orbitAnchor = nil
+	orbitAnchorRoot = nil
 	gui:Destroy()
 end
 
-local canPickUp = type(fireproximityprompt) == "function"
+task.spawn(installHandlerPatch)
 
 task.spawn(function()
 	local nextPickup = 0
 	while running do
 		local ok, result = pcall(function()
 			if enabled and next(selected) and canPickUp and not hasTool() and os.clock() >= nextPickup then
-				pickUpTool()
+				local prompt = findWeaponPrompt()
+				if not prompt then
+					return "weapon table not found"
+				end
+				pickUpTool(prompt)
 				nextPickup = os.clock() + CONFIG.PickupCooldown
 			end
 			return running and step() or nil
