@@ -2255,14 +2255,14 @@ local function setupBloodyPlayground()
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Size = UDim2.fromOffset(getFov() * 2, getFov() * 2),
 		BackgroundTransparency = 1,
-		Visible = silentAimOn,
+		Visible = silentAimOn and not touchOnly(),
 	})
 	make("UICorner", { Parent = circle, CornerRadius = UDim.new(1, 0) })
 	local circleStroke = make("UIStroke", { Parent = circle, Thickness = 2 })
 
 	track(RunService.RenderStepped, function()
-		circle.Visible = silentAimOn
-		if not silentAimOn then
+		circle.Visible = silentAimOn and not touchOnly()
+		if not circle.Visible then
 			return
 		end
 		local point = getAimPoint()
